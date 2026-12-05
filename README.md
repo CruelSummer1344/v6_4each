@@ -10,7 +10,7 @@ V6_4Each 是一个基于 Go 的纯 IPv6 异地局域网联机工具：无需服�
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows11&logoColor=white)](#platform-status)
 [![macOS / Linux](https://img.shields.io/badge/macOS%20%7C%20Linux-planned-lightgrey?logo=apple)](#platform-status)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![WinTun](https://img.shields.io/badge/WinTun-0.14.1%20bundled-8B1A1A)](docs/wintun.md)
+[![WinTun](https://img.shields.io/badge/WinTun-0.14.1%20bundled-8B1A1A)](#license)
 
 ---
 
@@ -49,8 +49,6 @@ flowchart LR
 
 ## Platform status
 
-Releases are **per-platform**: one artifact per supported target (see **Releases** on the GitHub page). The transport, crypto, signalling, mesh and UI packages are plain Go with no OS-specific imports; the virtual-NIC and interface-enumeration layers are Windows-only today.
-
 | Platform | Status | Artifact |
 |---|---|---|
 | **Windows 10/11 x64** | ✅ Working (WinTun adapter) | `v6lan-<ver>-win64.zip` — `v6lan.exe` (UAC-aware) + official `wintun.dll` |
@@ -66,7 +64,7 @@ The transport, crypto, signalling, mesh and UI packages are plain Go with no OS-
 | OS | Windows 10 / 11 **x64** (WinTun driver) |
 | Admin | **Required** to create the virtual adapter (not for `-dry-run`) |
 | Network | Global unicast IPv6 on **both** ends (check with `v6lan probe`) |
-| Runtime | `wintun.dll` — bundled at `drivers/wintun.dll`, must sit next to `v6lan.exe` or in `./drivers/` (see [docs/wintun.md](docs/wintun.md)) |
+| Runtime | `wintun.dll` — bundled at `drivers/wintun.dll`; the release zip puts it in `drivers\`, and `v6lan.exe` looks there (or next to itself) |
 | Build | Go 1.26+, Git |
 
 ## Quick start
@@ -89,7 +87,7 @@ Or grab `v6lan-<ver>-win64.zip` from **Releases** — prebuilt `v6lan.exe` + `wi
 
 Double-clicking is enough: the release exe carries an embedded manifest (`requireAdministrator`), so Windows shows the UAC prompt and the WinTun adapter can be created. The console opens at `http://127.0.0.1:17640`.
 
-> A plain `go build` does **not** embed the manifest (it is added by `scripts/build-release.ps1` / the release workflow via `mt.exe`). If you built it yourself, right-click → *Run as administrator*, or run `scripts\embed-manifest.ps1` on your exe.
+> A plain `go build` does **not** embed the manifest (it is added by `scripts\build-release.ps1` via `mt.exe`). If you built it yourself, right-click → *Run as administrator*, or run `scripts\embed-manifest.ps1` on your exe.
 
 No admin rights or just testing connectivity? `.\v6lan.exe ui -dry-run` runs the whole UI, signaling and connectivity tests with an in-memory NIC.
 
@@ -143,8 +141,6 @@ Game ──IPv4──▶ WinTun "v6lan" (10.66.0.0/16, MTU 1500)
 | `internal/firewall`, `internal/watcher`, `internal/relay` | Firewall stub, IPv6 change watcher, placeholder user-space relay |
 | `hook/sendto_redirect` | Optional 32-bit IAT hook DLL source for games behind a proxy TUN |
 
-Deeper material lives in [`docs/`](docs/): [architecture](docs/architecture.md), [wire protocol & crypto](docs/protocol.md), [game profiles](docs/game-profiles.md), [troubleshooting](docs/troubleshooting.md), [development guide](docs/development.md), [WinTun](docs/wintun.md).
-
 ## Supported games
 
 | Profile | Titles | Notes |
@@ -155,8 +151,6 @@ Deeper material lives in [`docs/`](docs/): [architecture](docs/architecture.md),
 | `open_world` | Minecraft Java/Bedrock, Palworld, VC:MP, dedicated servers | MTU 1170, MC multicast discovery, direct `10.66.0.1:port` |
 | `generic_lan` | Red Alert 2, AoE, StarCraft, L4D, … | All non-noise UDP broadcasts + multicast, custom ports |
 
-Details and per-game gotchas: [docs/game-profiles.md](docs/game-profiles.md).
-
 ## Development
 
 ```powershell
@@ -165,13 +159,19 @@ go test -run=^$ -bench=SendUnicast -benchtime=1s ./internal/transport
 go vet ./...
 ```
 
-Code is plain Go with no CGO for the main binary. Everything is wired through the interfaces in `internal/core/interfaces.go`. See [docs/development.md](docs/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+Code is plain Go with no CGO for the main binary. Everything is wired through the interfaces in `internal/core/interfaces.go`; platform-specific code lives behind `//go:build windows` tags.
+
+To build a release zip (tests → build → embed UAC manifest → package with the bundled WinTun driver):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Version 0.3.1
+```
 
 ### Known limitations
 
 - **Windows x64 only** for the virtual NIC. The transport, signaling and mesh code are portable; macOS (`utun`) / Linux (TUN) backends are planned on separate branches.
 - **IPv6 mandatory.** If your ISP is IPv4-only you need a different tool. `v6lan probe` tells you in one command.
-- The firewall provider is a **stub** — it will not add Windows Firewall rules or set the adapter to *Private*. See [troubleshooting](docs/troubleshooting.md) if inbound UDP is blocked.
+- The firewall provider is a **stub** — it will not add Windows Firewall rules or set the adapter to *Private*. If inbound UDP is blocked, run as admin: `Set-NetConnectionProfile -InterfaceAlias "v6lan" -NetworkCategory Private`.
 - `StartCoordinator` (host-run HTTP signaling) is not implemented; rooms bootstrap via `v6e://` codes and PEX. `internal/relay` (user-space port-forward fallback without admin) is a placeholder.
 - The `sendto_redirect` hook DLL is source-only and patches only modules loaded at process start.
 
@@ -180,7 +180,6 @@ Code is plain Go with no CGO for the main binary. Everything is wired through th
 - Every data frame is encrypted and authenticated per peer; the header carries no magic bytes and the sender tag/counter are XOR-masked with a per-packet salt. Replay is rejected via a 64-packet window.
 - Join codes reveal your public IPv6 address and UDP port to whoever you share them with — treat them like an address, share them over a private channel, and **reset keys** if you leak one.
 - The web UI binds to `127.0.0.1` only and has no authentication; do not expose it with `-addr 0.0.0.0`.
-- Windows Firewall: see `docs/troubleshooting.md` for the one-liner that sets the adapter to *Private*.
 
 ## License
 
