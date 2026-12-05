@@ -51,7 +51,7 @@ flowchart LR
 
 | Platform | Status | Artifact |
 |---|---|---|
-| **Windows 10/11 x64** | ✅ Working (WinTun adapter) | `v6lan-<ver>-win64.zip` — `v6lan.exe` (UAC-aware) + official `wintun.dll` |
+| **Windows 10/11 x64** | ✅ Working (WinTun adapter) | `v6lan-<ver>-win64.zip` — `v6lan.exe` + official `wintun.dll`（运行需管理员权限） |
 | **macOS** | 🗓 Planned (`utun` backend) — work happens on the `macos-dev` branch | — |
 | **Linux** | 🗓 Planned (TUN backend) | — |
 
