@@ -79,16 +79,18 @@ go build -o v6lan.exe ./cmd/v6lan          # drivers\wintun.dll is already in th
 
 Or grab `v6lan-<ver>-win64.zip` from **Releases** — prebuilt `v6lan.exe` + `wintun.dll`.
 
-### 2. Run it
+### 2. Run it（需要管理员）
+
+> [!IMPORTANT]
+> **必须以管理员身份运行**：右键 `v6lan.exe` → **以管理员身份运行**，或在管理员终端里执行下面的命令。创建 WinTun 虚拟网卡需要管理员权限，否则会报「创建 WinTun 虚拟网卡被拒绝」。
 
 ```powershell
 .\v6lan.exe
 ```
 
-以**管理员身份**运行（右键 → 以管理员身份运行）——创建 WinTun 虚拟网卡需要管理员权限。启动后控制台地址：`http://127.0.0.1:17640`。
+启动后控制台地址：`http://127.0.0.1:17640`。
 
-
-No admin rights or just testing connectivity? `.\v6lan.exe ui -dry-run` runs the whole UI, signaling and connectivity tests with an in-memory NIC.
+没有管理员权限，或只想先测连通性？运行 `.\v6lan.exe ui -dry-run`：界面、信令和连通性测试全部用内存虚拟网卡跑，不需要管理员，也不会创建真实网卡（**正式进游戏联机必须关闭此模式**）。
 
 ### 3. Host & join
 
