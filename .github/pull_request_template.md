@@ -7,7 +7,7 @@
 - [ ] Bug fix (non-breaking, with regression test)
 - [ ] New feature / platform backend
 - [ ] New game profile (`internal/games/profiles.json`)
-- [ ] Wire-format change — I updated `docs/protocol.md` **and** regenerated `android/app/src/test/resources/ref_vectors.json`
+- [ ] Wire-format change — I updated `docs/protocol.md`
 - [ ] Docs / CI / tooling only
 
 ## Checklist
@@ -25,7 +25,6 @@
 
 <!-- How did you test it? e.g.
 - Two engines over `[::1]` (`go test -race -run TestEndToEnd ./cmd/v6lan`)
-- PC ↔ Android v6Tester on 5G: route mode went to *SPI punched*, ping avg 38 ms, matrix all green
 - Real adapter, game X: room visible, 4 players, 2 h session
 -->
 

@@ -8,7 +8,7 @@ body:
       label: Type of request
       options:
         - New game profile
-        - New platform (macOS / Linux / Android client)
+        - New platform (macOS / Linux)
         - Networking / transport improvement
         - UI / UX
         - Documentation

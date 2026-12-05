@@ -8,7 +8,6 @@
 | Git | any | |
 | Windows 10/11 x64 | — | Required: the WinTun adapter and `internal/probe` are Windows-only |
 | `golangci-lint` | latest | optional, CI runs it |
-| JDK 17 + Android SDK 35 | — | only for `android/` |
 
 No CGO is needed for the main binary. Dependencies are intentionally few: `golang.org/x/crypto`, `golang.org/x/sys`, `golang.zx2c4.com/wintun`, `golang.zx2c4.com/wireguard/windows/tunnel/winipcfg`.
 
@@ -44,9 +43,6 @@ go vet ./...
 | `internal/transport` | `TestSealIntoAndOpenInPlaceWireCompat`, `TestSelfHealingRoutingAndBestRelaySelection`, quarantine/VIP re-evaluation, `TestPunchAckRejectsStartupRTTOutlier`, PEX / matrix / MTU-1500 loopback |
 | `internal/vnic` | broadcast rewriting, `MockNIC` reopen lifecycle, `TestMinecraftMulticastDiscoveryBridge` |
 | `internal/signal`, `icmpx`, `obs`, `probe`, `ui`, `diagtest` | codec round-trips, ICMP probes, flight recorder, read-only Windows probe, HTTP handlers, TCP6/UDP6 echo |
-| `android/` | `GoInteropTest` (byte-exact against `ref_vectors.json` produced by Go), `MeshProtocolTest`, `PunchSessionStateTest` |
-
-`android/app/src/test/resources/ref_vectors.json` was produced by an ad-hoc `go run` program using `internal/transport` (`SealFrame` / `PackControlWithPadding` / `NewSessionCrypto`) and `internal/signal` (`EncodeJoinCode`). If you change the wire format, regenerate it with the same calls and make `GoInteropTest.kt` pass — a checked-in `cmd/genrefvectors` for this is a welcome contribution.
 
 ### Benchmark reference (i7-12650H, Windows 11, `-race` suite green)
 
@@ -58,9 +54,9 @@ go vet ./...
 ## Manual test plan
 
 1. **Single machine, dry run** — `.\v6lan.exe ui -dry-run`; second instance with `-addr 127.0.0.1:17641 -state node2.json`. Exchange codes → *direct*; run preflight, path test, matrix.
-2. **Cross-network with a phone** — `android/` app on **4G/5G with Wi-Fi off**; exchange codes with the PC; confirm *SPI punched*; run *all ping* and the matrix.
+2. **Two machines on different networks** — the whole point of the tool. Use `v6lan test-server` on one side and `v6lan test-peer -target [v6]:port` from the other to check raw reachability before exchanging codes; then confirm *SPI punched*, run *all ping* and the matrix.
 3. **Two Windows PCs, real adapter** — release exe (UAC prompt) or an elevated shell on both; set `v6lan` to *Private*; per-game checks from [game-profiles.md](game-profiles.md).
-4. **Roaming** — switch the phone between Wi-Fi and cellular; verify the endpoint updates and the session survives.
+4. **Roaming** — switch a laptop between Wi-Fi and a phone hotspot; verify the endpoint updates and the session survives.
 
 > Same-LAN tests are misleading: both machines on one router never traverse the SPI firewalls the tool exists to cross.
 
@@ -82,8 +78,6 @@ go vet ./...
 | Host-run signaling coordinator (`StartCoordinator`) | not implemented; `v6e://` + PEX cover the flow | `internal/signal` |
 | `sendto_redirect` DLL: `LoadLibrary*` IAT hook + dynamic port sync | source only, initial modules only | `hook/sendto_redirect` |
 | User-space IPv6→127.0.0.1 port-forward fallback (no admin) | placeholder (`Run` returns an error) | `internal/relay` |
-| **macOS `utun`** and **Linux TUN** NIC backends | separate branch; needs `core.VirtualNIC` + `core.AddressProbe` | `internal/vnic`, `cmd/v6lan` |
-| Full Android client (not just the test peer) | test peer only | `android/` |
-| `cmd/genrefvectors` for Android interop vectors | ad-hoc | — |
+| **macOS `utun`** and **Linux TUN** NIC backends | `macos-dev` branch; needs `core.VirtualNIC` + `core.AddressProbe` | `internal/vnic`, `cmd/v6lan` |
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the PR workflow.

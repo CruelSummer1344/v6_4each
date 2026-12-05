@@ -12,8 +12,6 @@
 *.dll binary
 *.exe binary
 *.sys binary
-*.apk binary
-*.aab binary
 *.jar binary
 *.png binary
 *.jpg binary
@@ -31,7 +29,6 @@ go.sum -diff
 
 # Linguist overrides: make GitHub's language stats reflect reality
 hook/** linguist-language=C
-android/**/*.kt linguist-language=Kotlin
 internal/ui/assets linguist-vendored
 internal/ui/assets linguist-language=JavaScript
 *.bat linguist-language=Batchfile

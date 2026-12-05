@@ -26,7 +26,6 @@ body:
         - Windows 10 x64
         - Windows (other / ARM)
         - macOS / Linux (not supported yet — port in progress)
-        - Android (v6Tester)
     validations:
       required: true
 

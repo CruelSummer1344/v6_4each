@@ -44,7 +44,6 @@ Every dependency is an interface in [`internal/core/interfaces.go`](../internal/
 | `internal/watcher` | Detects stable-IPv6 changes (polls `AddressProbe` every 5 s) | `PollingNetWatcher` |
 | `internal/relay` | Placeholder for a user-space IPv6→127.0.0.1 port-forward fallback (no admin); `Run` returns "not implemented" | `Config` |
 | `hook/sendto_redirect` | Optional 32-bit IAT hook DLL (C) for games behind a proxy TUN | — |
-| `android/` | Kotlin/Compose test peer implementing the same wire protocol | — |
 
 ## Room lifecycle
 
@@ -88,4 +87,4 @@ The repository is a **Windows application** today: `cmd/v6lan/main.go` builds wi
 
 `internal/transport` (only `sockopt_windows.go` is tagged; `sockopt_other.go` is a no-op stub), `internal/signal`, `internal/core`, `internal/obs`, `internal/icmpx`, `internal/games`, `internal/ui`, `internal/diagtest`.
 
-A macOS (`utun`) or Linux (TUN) port therefore needs: a `core.VirtualNIC` implementation, a `core.AddressProbe` implementation (or a thin one — `engine_test.go`'s `loopbackProbe` is a 20-line example), and a different `buildEngineForState` — ideally behind a `//go:build` tag so `main` keeps building for Windows. Ports are developed on separate branches; see [CONTRIBUTING.md › Platform ports](../CONTRIBUTING.md#platform-ports).
+A macOS (`utun`) or Linux (TUN) port therefore needs: a `core.VirtualNIC` implementation, a `core.AddressProbe` implementation (or a thin one — `engine_test.go`'s `loopbackProbe` is a 20-line example), and a different `buildEngineForState` — ideally behind a `//go:build` tag so `main` keeps building for Windows. Ports live on long-lived `-dev` branches (`macos-dev` exists); see [CONTRIBUTING.md › Platform ports](../CONTRIBUTING.md#platform-ports).

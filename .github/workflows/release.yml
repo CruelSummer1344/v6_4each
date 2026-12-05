@@ -1,6 +1,6 @@
-# One release tag -> one artifact per supported platform.
-# Windows: v6lan engine + official WinTun driver.  Android: v6Tester debug APK.
-# Future platforms (macOS / Linux) add a job here when their backend lands on a branch.
+# A tag `v*` on main builds the Windows release (v6lan.exe with embedded UAC manifest + the
+# bundled official WinTun driver) and attaches it to a GitHub Release.
+# Future platforms add a job here when their -dev branch merges into main.
 name: Release
 
 on:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to build (e.g. v0.1.0)'
+        description: 'Tag to build (e.g. v0.3.1)'
         required: true
 
 permissions:
@@ -72,44 +72,9 @@ jobs:
           name: v6lan-win64
           path: dist/*.zip
 
-  android:
-    name: v6Tester APK
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: android-actions/setup-android@v3
-
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Unit tests + debug APK
-        working-directory: android
-        run: |
-          gradle testDebugUnitTest --no-daemon
-          gradle assembleDebug --no-daemon
-
-      - name: Stage
-        shell: bash
-        run: |
-          ver="${{ github.event.inputs.tag || github.ref_name }}"; ver="${ver#v}"; [ -z "$ver" ] && ver="dev"
-          mkdir -p dist
-          cp android/app/build/outputs/apk/debug/*.apk "dist/v6Tester-${ver}-debug.apk"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: v6Tester-android
-          path: dist/*.apk
-
   publish:
     name: Publish release
-    needs: [windows, android]
+    needs: [windows]
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:

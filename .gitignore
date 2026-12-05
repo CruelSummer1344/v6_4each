@@ -22,24 +22,6 @@ v6lan_state.json
 v6lan_state.json.tmp
 node*.json
 
-# ---- Android / Gradle ----
-android/.gradle/
-android/.kotlin/
-android/build/
-android/app/build/
-android/local.properties
-android/.idea/
-android/*/build/
-android/captures/
-android/.cxx/
-android/*.apk
-android/*.aab
-android/app/*.apk
-android/*.keystore
-android/*.jks
-android/key.properties
-*.iml
-
 # ---- Editors / OS ----
 .vscode/
 .idea/

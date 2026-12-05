@@ -8,13 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - Open-source repository layout: README, `docs/` (architecture, protocol, game profiles, troubleshooting, WinTun, development), CONTRIBUTING, CHANGELOG, MIT licence, issue/PR templates.
-- CI: Windows build + `go vet` + tests with `-race`, golangci-lint, Android JVM unit tests.
-- Release workflow producing per-platform artifacts — `v6lan-<ver>-win64.zip` (`v6lan.exe` with embedded `requireAdministrator` manifest + official WinTun driver) and `v6Tester-<ver>-debug.apk`.
+- CI: Windows build + `go vet` + tests with `-race`, golangci-lint.
+- Release workflow producing `v6lan-<ver>-win64.zip` (`v6lan.exe` with embedded `requireAdministrator` manifest + official WinTun driver).
 - `scripts/build-release.ps1` (tests → build → embed UAC manifest → package), `scripts/embed-manifest.ps1` (mt.exe wrapper with verification) and `scripts/fetch-wintun.ps1` (SHA-256 + Authenticode pinned, for upgrading WinTun).
 - `drivers/wintun-LICENSE.txt` (WinTun prebuilt-binary licence, reproduced because the DLL is redistributed).
 
 ### Changed
-- `v6Tester_android/` → `android/`; removed the bundled development hand-off notes and the user manual (content rewritten into README + `docs/`).
+- Removed the bundled development hand-off notes and the user manual (content rewritten into README + `docs/`).
 
 ## [0.3.0] – 2026 (pre-open-source)
 
@@ -25,4 +25,3 @@ All notable changes to this project are documented here. The format follows
 - Symmetric TCP MSS clamping (≤ 1116) so MTU-1500 adapters never double-fragment TCP.
 - `generic_lan` (all non-noise broadcasts + custom ports) and `open_world` (1170 MTU, Minecraft `224.0.2.60:4445` multicast discovery) profiles.
 - Game-profile sync over PEX with mismatch banner; dual-host rejection; cloned-identity detection; `%AppData%` state path.
-- Android test peer `v6Tester` 0.3.0-mesh (Kotlin/Compose, Tink X25519) with Go interop tests.

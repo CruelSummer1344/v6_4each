@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">v6Tester</string>
-    <style name="Theme.V6Tester" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF0B0F14</item>
-        <item name="android:statusBarColor">#FF0B0F14</item>
-    </style>
-</resources>

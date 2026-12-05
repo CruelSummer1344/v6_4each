@@ -8,7 +8,6 @@ V6_4Each 是一个基于 Go 的纯 IPv6 异地局域网联机工具：无需服�
 
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows11&logoColor=white)](#platform-status)
-[![Android](https://img.shields.io/badge/Android-test%20peer-3DDC84?logo=android&logoColor=white)](android/)
 [![macOS / Linux](https://img.shields.io/badge/macOS%20%7C%20Linux-planned-lightgrey?logo=apple)](#platform-status)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![WinTun](https://img.shields.io/badge/WinTun-0.14.1%20bundled-8B1A1A)](docs/wintun.md)
@@ -47,7 +46,6 @@ flowchart LR
 - **Mesh with PEX** — add everyone on the host; peers discover each other automatically. Includes VIP conflict detection, host-driven auto IP reassignment, an N×N connectivity matrix, and in-tunnel ICMP echo path tests.
 - **Web UI, no install** — a local-only web console at `http://127.0.0.1:17640` (opened as an app window) with live telemetry, preflight diagnostics, a built-in IPv6 TCP/UDP test server, and log/packet taps.
 - **Survives network changes** — polling watcher detects IPv6 prefix drift (hotspot / redial) and rebinds the transport without dropping the room.
-- **Android test peer** — `android/` ships a Kotlin client that speaks the same wire protocol, so a phone on 4G/5G can join a room as a cross-carrier test peer without root or VpnService.
 
 ## Platform status
 
@@ -56,11 +54,10 @@ Releases are **per-platform**: one artifact per supported target (see **Releases
 | Platform | Status | Artifact |
 |---|---|---|
 | **Windows 10/11 x64** | ✅ Working (WinTun adapter) | `v6lan-<ver>-win64.zip` — `v6lan.exe` (UAC-aware) + official `wintun.dll` |
-| **Android** | 🧪 Test peer (`android/`, Kotlin) — joins rooms, punches, pings; **no TUN**, so Android games cannot play through it yet | `v6Tester-<ver>-debug.apk` |
-| **macOS** | 🗓 Planned (`utun` backend) | — |
+| **macOS** | 🗓 Planned (`utun` backend) — work happens on the `macos-dev` branch | — |
 | **Linux** | 🗓 Planned (TUN backend) | — |
 
-macOS / Linux work is expected to happen on separate branches (`darwin`/`linux` NIC backends behind `//go:build` tags); the `core.VirtualNIC` and `core.AddressProbe` interfaces in [`internal/core/interfaces.go`](internal/core/interfaces.go) are the extension points. Open an issue first if you want to take one on.
+The transport, crypto, signalling, mesh and UI packages are plain Go with no OS-specific imports; the virtual-NIC and interface-enumeration layers are Windows-only today. macOS / Linux ports implement `core.VirtualNIC` and `core.AddressProbe` (see [`internal/core/interfaces.go`](internal/core/interfaces.go)) on their own `-dev` branch; open an issue first if you want to take one on.
 
 ## Requirements
 
@@ -70,17 +67,7 @@ macOS / Linux work is expected to happen on separate branches (`darwin`/`linux` 
 | Admin | **Required** to create the virtual adapter (not for `-dry-run`) |
 | Network | Global unicast IPv6 on **both** ends (check with `v6lan probe`) |
 | Runtime | `wintun.dll` — bundled at `drivers/wintun.dll`, must sit next to `v6lan.exe` or in `./drivers/` (see [docs/wintun.md](docs/wintun.md)) |
-| Build | Go 1.26+, Git. Android: JDK 17, Android SDK 35 |
-
-## Requirements
-
-| | |
-|---|---|
-| OS | Windows 10 / 11 **x64** for real play; macOS/Linux build in dry-run mode only (see above) |
-| Admin | **Required** on Windows to create the virtual adapter (not for `-dry-run`) |
-| Network | Global unicast IPv6 on **both** ends (check with `v6lan probe`) |
-| Runtime | `wintun.dll` — bundled at `drivers/wintun.dll`, must sit next to `v6lan.exe` or in `./drivers/` (see [docs/wintun.md](docs/wintun.md)) |
-| Build | Go 1.26+, Git. Android: JDK 17, Android SDK 35 |
+| Build | Go 1.26+, Git |
 
 ## Quick start
 
@@ -92,7 +79,7 @@ cd v6_4Each
 go build -o v6lan.exe ./cmd/v6lan          # drivers\wintun.dll is already in the repo
 ```
 
-Or grab `v6lan-<ver>-win64.zip` from **Releases** — prebuilt `v6lan.exe` + `wintun.dll`. The Android test peer APK is built from `android/`.
+Or grab `v6lan-<ver>-win64.zip` from **Releases** — prebuilt `v6lan.exe` + `wintun.dll`.
 
 ### 2. Run it
 
@@ -155,7 +142,6 @@ Game ──IPv4──▶ WinTun "v6lan" (10.66.0.0/16, MTU 1500)
 | `internal/icmpx` | ICMPv4 echo over the virtual network |
 | `internal/firewall`, `internal/watcher`, `internal/relay` | Firewall stub, IPv6 change watcher, placeholder user-space relay |
 | `hook/sendto_redirect` | Optional 32-bit IAT hook DLL source for games behind a proxy TUN |
-| `android/` | Kotlin/Compose test peer implementing the same wire protocol |
 
 Deeper material lives in [`docs/`](docs/): [architecture](docs/architecture.md), [wire protocol & crypto](docs/protocol.md), [game profiles](docs/game-profiles.md), [troubleshooting](docs/troubleshooting.md), [development guide](docs/development.md), [WinTun](docs/wintun.md).
 
@@ -188,8 +174,6 @@ Code is plain Go with no CGO for the main binary. Everything is wired through th
 - The firewall provider is a **stub** — it will not add Windows Firewall rules or set the adapter to *Private*. See [troubleshooting](docs/troubleshooting.md) if inbound UDP is blocked.
 - `StartCoordinator` (host-run HTTP signaling) is not implemented; rooms bootstrap via `v6e://` codes and PEX. `internal/relay` (user-space port-forward fallback without admin) is a placeholder.
 - The `sendto_redirect` hook DLL is source-only and patches only modules loaded at process start.
-- The Android app is a test peer, not a playable client (no `VpnService`/TUN).
-- The Android app is a test peer, not a playable client (no `VpnService`/TUN).
 
 ## Security notes
 
@@ -206,7 +190,6 @@ Third-party components keep their own licences:
 
 - **WinTun** — `drivers/wintun.dll` (0.14.1, x64) is the unmodified, WireGuard-signed binary from [wintun.net](https://wintun.net/), redistributed under its *Prebuilt Binaries License*: see [`drivers/wintun-LICENSE.txt`](drivers/wintun-LICENSE.txt). Do not modify or re-sign it.
 - **Go modules** — `golang.org/x/*`, `golang.zx2c4.com/wintun`, `golang.zx2c4.com/wireguard/windows/tunnel/winipcfg` (Apache-2.0); see `go.sum`.
-- **Android** — Tink, AndroidX, kotlinx.* (Apache-2.0).
 
 ---
 

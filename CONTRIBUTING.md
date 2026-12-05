@@ -5,8 +5,8 @@ Thanks for your interest in v6_4Each. This document is short on purpose.
 ## Before you start
 
 - **Issues first** for anything larger than a typo: open one describing the problem / proposal so we can agree on scope. Tag it with `good first issue` if you want a pointer to where to start.
-- **Platform ports** (macOS `utun`, Linux TUN, full Android client) happen on **separate branches** — `main` is the stable Windows engine. Keep `main` building and green; don't mix a port with unrelated refactors.
-- **Wire-format changes** must update [docs/protocol.md](docs/protocol.md) **and** regenerate `android/app/src/test/resources/ref_vectors.json`; `GoInteropTest.kt` is the gate.
+- **Platform ports** (macOS `utun`, Linux TUN) happen on **their own `-dev` branches** (`macos-dev` exists; open `linux-dev` when it starts) — `main` is the stable Windows engine. Keep `main` building and green; don't mix a port with unrelated refactors.
+- **Wire-format changes** must update [docs/protocol.md](docs/protocol.md).
 - **Game profiles**: add to `internal/games/profiles.json` with a capture-backed port list; see [docs/game-profiles.md](docs/game-profiles.md).
 
 ## Development loop
@@ -44,11 +44,11 @@ Conventional-ish: `type(scope): summary` — e.g. `transport: reject punch-ack R
 
 ## Platform ports
 
-`main` is the **stable Windows engine**. Ports (macOS `utun`, Linux TUN, a full Android client with `VpnService`) live on their own branches (`port/darwin`, `port/linux`, `port/android-full`) so that `main` stays releasable while the work is in progress:
+`main` is the **stable Windows engine**. Ports live on long-lived `-dev` branches (`macos-dev` exists; create `linux-dev` when it starts) so that `main` stays releasable while the work is in progress:
 
 - Implement `core.VirtualNIC` (and, if you want better diagnostics, `core.AddressProbe`) in a `*_darwin.go` / `*_linux.go` file and wire it in `cmd/v6lan/main.go`.
 - Keep the portable packages (`transport`, `signal`, `core`, `obs`, `icmpx`, `games`, `ui`) free of OS-specific imports; `transport/sockopt_other.go` already shows the `//go:build` pattern.
-- Open a tracking issue first; a draft PR against `main` early is welcome so the port is visible.
+- Work on the `-dev` branch, merge `main` into it regularly so it never drifts too far, and open a PR to `main` once the port builds and passes its tests. Open a tracking issue first so the work is visible.
 
 ## Reporting security issues
 
