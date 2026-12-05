@@ -1,0 +1,55 @@
+name: Feature request / new game profile
+description: Propose an enhancement or ask for a game to be supported
+labels: ['enhancement']
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Type of request
+      options:
+        - New game profile
+        - New platform (macOS / Linux / Android client)
+        - Networking / transport improvement
+        - UI / UX
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: What are you trying to do and what is in the way today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What should happen instead? Sketch the behaviour, not the code.
+
+  - type: markdown
+    attributes:
+      value: |
+        ### If this is a **new game profile**, please also provide:
+
+  - type: input
+    id: game-name
+    attributes:
+      label: Game name and exact version
+      placeholder: e.g. Red Alert 2 1.006, Age of Empires II 1.5c, CS 1.6 p47 build 3262
+
+  - type: textarea
+    id: game-ports
+    attributes:
+      label: Discovery / broadcast ports
+      description: UDP/TCP ports the game uses for LAN discovery. A Wireshark filter like `udp.dstport == 255.255.255.255` capture is ideal.
+      render: text
+
+  - type: textarea
+    id: game-notes
+    attributes:
+      label: Observations
+      description: Does it work today with *generic LAN* mode? MTU sensitivity? Must the game start after v6lan? Direct-IP connect possible?

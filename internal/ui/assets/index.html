@@ -1,0 +1,788 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-accent="cobalt">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>v6_4Each · 纯 IPv6 局域网联机</title>
+  <link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28" fill="none">
+              <path d="M9.5 7.5L4 14l5.5 6.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M18.5 7.5L24 14l-5.5 6.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="14" cy="14" r="3" fill="currentColor"/>
+              <path d="M6.5 14h4.5M17 14h4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div class="brand-info">
+            <div class="brand-title">v6_4Each</div>
+            <div class="brand-sub">PURE IPv6 MESH</div>
+          </div>
+        </div>
+
+        <nav class="nav-list" aria-label="主导航">
+          <button class="nav-item active" data-view="lobby">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="9" rx="2"/>
+              <rect x="14" y="3" width="7" height="5" rx="2"/>
+              <rect x="14" y="12" width="7" height="9" rx="2"/>
+              <rect x="3" y="16" width="7" height="5" rx="2"/>
+            </svg>
+            <span>联机大厅</span>
+            <span class="nav-count" id="navPeerCount">0</span>
+          </button>
+
+          <button class="nav-item" data-view="lab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+            </svg>
+            <span>连通测试</span>
+            <span class="nav-live-dot hidden" id="navTestSrvDot" title="测试服务运行中"></span>
+          </button>
+
+          <button class="nav-item" data-view="games">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="6" y1="11" x2="10" y2="11"/>
+              <line x1="8" y1="9" x2="8" y2="13"/>
+              <line x1="15" y1="12" x2="15.01" y2="12"/>
+              <line x1="18" y1="10" x2="18.01" y2="10"/>
+              <path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z"/>
+            </svg>
+            <span>游戏规则</span>
+          </button>
+
+          <button class="nav-item" data-view="network">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>
+            </svg>
+            <span>网络诊断</span>
+            <span class="nav-warn-dot hidden" id="navConflictDot" title="检测到代理或网络冲突"></span>
+          </button>
+
+          <button class="nav-item" data-view="logs">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 17 10 11 4 5"/>
+              <line x1="12" y1="19" x2="20" y2="19"/>
+            </svg>
+            <span>运行日志</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-bottom">
+        <div class="sidebar-actions">
+          <button class="rail-btn" id="btnOpenSettings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+            <span>参数与外观</span>
+          </button>
+          <button class="rail-icon-btn" id="btnThemeToggle" title="切换浅色 / 深色主题" aria-label="切换主题">
+            <svg id="iconSun" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="5"/>
+              <line x1="12" y1="1" x2="12" y2="3"/>
+              <line x1="12" y1="21" x2="12" y2="23"/>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+              <line x1="1" y1="12" x2="3" y2="12"/>
+              <line x1="21" y1="12" x2="23" y2="12"/>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
+              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+            </svg>
+            <svg id="iconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="daemon-card" id="sidebarStatusCard">
+          <div class="daemon-row">
+            <span class="status-led" id="sidebarLed"></span>
+            <span class="daemon-label" id="sidebarStateText">待机</span>
+            <span class="daemon-timer mono" id="sidebarTimer">00:00:00</span>
+          </div>
+          <div class="daemon-sub mono" id="sidebarMeta">10.66.0.1/16 · MTU 1500</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Slim Desktop Toolbar -->
+      <header class="toolbar">
+        <div class="toolbar-left">
+          <h1 class="view-title" id="viewTitle">联机大厅</h1>
+          <div class="env-badges">
+            <span class="badge badge-neutral" id="badgeAdmin">权限检测中</span>
+            <span class="badge badge-neutral" id="badgeFirewall">防火墙检测中</span>
+            <span class="badge badge-accent hidden" id="badgeDryRun">演练模式 (Mock NIC)</span>
+          </div>
+        </div>
+        <div class="toolbar-right">
+          <div class="live-rates mono" id="toolbarRates" title="当前加密隧道实时收发速率">
+            <span class="rate-item"><span class="rate-arrow up">↑</span><span id="rateTx">0 B/s</span></span>
+            <span class="rate-item"><span class="rate-arrow down">↓</span><span id="rateRx">0 B/s</span></span>
+          </div>
+          <button class="btn btn-secondary btn-sm" id="btnProbe">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"/>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+            <span>网络体检</span>
+          </button>
+          <button class="btn btn-secondary btn-sm" id="btnDiagExport">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span>导出诊断</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Contextual Notice Strip -->
+      <div class="notice-strip notice-warn hidden" id="conflictNotice">
+        <div class="notice-content">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+          <div>
+            <strong>发现低跃点路由冲突：</strong>
+            <span id="conflictSummary"></span>
+          </div>
+        </div>
+        <button class="btn btn-warn btn-sm" id="btnFixConflict">切换 sendto_redirect 绕过</button>
+      </div>
+
+      <div class="notice-strip notice-info hidden" id="nonAdminNotice">
+        <div class="notice-content">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="16" x2="12" y2="12"/>
+            <line x1="12" y1="8" x2="12.01" y2="8"/>
+          </svg>
+          <div>当前为普通权限：如未以管理员运行或暂不加载 WinTun，可先开启<strong>无驱动演练模式（Dry-Run）</strong>测试界面与信令。</div>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="btnQuickDryRun">启用演练模式</button>
+      </div>
+
+      <div class="notice-strip notice-warn hidden" id="dryRunNotice" role="status">
+        <div class="notice-content">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="12" x2="12" y2="8"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <div class="notice-detail" id="dryRunNoticeText">当前已开启<strong>无驱动演练模式 (Dry-Run)</strong>：仅用内存模拟网卡，游戏局域网联机与系统 <code>ping</code> 均不会生效。</div>
+        </div>
+        <button class="btn btn-primary btn-sm" id="btnExitDryRun">关闭演练并切回真实网卡</button>
+      </div>
+
+      <div class="notice-strip notice-warn hidden" id="vipSuggestNotice" role="status">
+        <div class="notice-content">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="12" x2="12" y2="8"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <div class="notice-detail" id="vipSuggestText"></div>
+        </div>
+        <div class="notice-actions">
+          <button class="btn btn-primary btn-sm" id="btnApplyVIPSuggest">一键应用并重启</button>
+          <button class="btn btn-secondary btn-sm" id="btnDismissVIPSuggest">忽略</button>
+        </div>
+      </div>
+
+      <div class="notice-strip notice-warn hidden" id="gameMismatchNotice" role="status">
+        <div class="notice-content">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="12" x2="12" y2="8"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <div class="notice-detail" id="gameMismatchText"></div>
+        </div>
+        <div class="notice-actions">
+          <button class="btn btn-primary btn-sm hidden" id="btnSyncHostGame">一键同步规则</button>
+        </div>
+      </div>
+
+      <!-- Scrollable Viewport -->
+      <main class="view-container">
+        <!-- VIEW 1: LOBBY -->
+        <section class="view-pane active" id="view-lobby">
+          <div class="lobby-layout">
+            <!-- Left Control Column -->
+            <div class="lobby-left">
+              <div class="panel control-panel">
+                <div class="panel-head">
+                  <div class="role-tabs" role="tablist" aria-label="联机身份">
+                    <button class="role-tab active" data-role="host" role="tab" aria-selected="true">创建房间 · 房主</button>
+                    <button class="role-tab" data-role="peer" role="tab" aria-selected="false">加入房间 · 队友</button>
+                  </div>
+                  <button class="icon-chip-btn" id="btnPanelSettings" title="修改昵称、虚拟 IP、端口与桥接策略">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <line x1="4" y1="21" x2="4" y2="14"/>
+                      <line x1="4" y1="10" x2="4" y2="3"/>
+                      <line x1="12" y1="21" x2="12" y2="12"/>
+                      <line x1="12" y1="8" x2="12" y2="3"/>
+                      <line x1="20" y1="21" x2="20" y2="16"/>
+                      <line x1="20" y1="12" x2="20" y2="3"/>
+                      <line x1="1" y1="14" x2="7" y2="14"/>
+                      <line x1="9" y1="8" x2="15" y2="8"/>
+                      <line x1="17" y1="16" x2="23" y2="16"/>
+                    </svg>
+                  </button>
+                </div>
+
+                <div class="identity-inline">
+                  <div class="id-item">
+                    <span class="micro-label">本机昵称</span>
+                    <input class="inline-input" id="inpQuickName" value="Host" maxlength="20" placeholder="输入游戏昵称" />
+                  </div>
+                  <div class="id-divider"></div>
+                  <div class="id-item id-vip-box">
+                    <span class="micro-label">虚拟 IP (/16)</span>
+                    <span class="mono id-value" id="lblQuickVIP">10.66.0.1</span>
+                  </div>
+                </div>
+
+                <div class="section-caption">
+                  <span>选择联机游戏 / 通用模式</span>
+                  <button class="link-mini-btn" id="btnJumpGames" type="button">规则配置</button>
+                </div>
+                <div class="game-selector-grid" id="lobbyGameList"></div>
+
+                <div class="game-tip-box" id="lobbyGameHint">选择游戏后可查看局域网发现端口与建房要点</div>
+
+                <div class="engine-footer">
+                  <div class="probe-summary-row">
+                    <div class="probe-chip" id="chipV6State">
+                      <span class="chip-dot"></span>
+                      <span id="txtV6State">IPv6 探测中</span>
+                    </div>
+                    <div class="probe-chip" id="chipStunState">
+                      <span class="chip-dot"></span>
+                      <span id="txtStunState">STUN 检测中</span>
+                    </div>
+                    <div class="probe-chip" id="chipBridgeState">
+                      <span>桥接: <strong id="txtBridgeState">auto</strong></span>
+                    </div>
+                  </div>
+
+                  <button class="action-switch" id="btnToggleEngine">
+                    <span class="action-icon" id="engineBtnIcon">
+                      <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                    </span>
+                    <span class="action-label" id="engineBtnText">启动纯 IPv6 联机</span>
+                    <span class="action-sub mono" id="engineBtnSub">按预设构建虚拟局域网</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- My Join Code Share Card -->
+              <div class="panel share-panel">
+                <div class="panel-head-tight">
+                  <div>
+                    <h2 class="panel-title">我的加入码</h2>
+                    <p class="panel-desc">发送给好友，对方粘贴即可直连或同步打洞</p>
+                  </div>
+                  <button class="btn btn-primary btn-sm" id="btnCopyCode" disabled>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                    </svg>
+                    <span id="btnCopyLabel">复制加入码</span>
+                  </button>
+                </div>
+
+                <div class="code-display-wrap">
+                  <textarea class="code-display mono" id="txtJoinCode" readonly rows="2" placeholder="启动联机后自动生成 v6e:// 加密信令（含稳定 IPv6、高位端口与 X25519 公钥）..."></textarea>
+                </div>
+
+                <div class="share-foot mono">
+                  <span class="endpoint-truncate" id="localEndpointText">等待引擎启动分配随机高位端口</span>
+                  <span class="carrier-tag" id="lblCarrierHint">--</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Squad Mesh Column -->
+            <div class="lobby-right">
+              <div class="panel join-bar-panel">
+                <div class="join-input-row">
+                  <div class="join-input-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                    </svg>
+                  </div>
+                  <input class="join-input mono" id="inpJoinCode" placeholder="粘贴好友发来的 v6e:// 加入码，按回车或点击加入..." autocomplete="off" spellcheck="false" />
+                  <button class="btn btn-primary" id="btnAddPeer">加入队伍</button>
+                </div>
+              </div>
+
+              <div class="panel squad-panel">
+                <div class="squad-header">
+                  <div class="squad-title-group">
+                    <h2 class="panel-title">联机队友</h2>
+                    <span class="count-pill mono" id="lblSquadCount">0 / 12</span>
+                    <button class="btn btn-secondary btn-sm" id="btnPingAllLobby" disabled>全部测速</button>
+                    <button class="btn btn-secondary btn-sm" id="btnAutoVIP" disabled title="房主专用：为虚拟 IP 冲突或暂挂的队友分配空闲地址并加密推送">自动分配 IP</button>
+                  </div>
+
+                  <div class="telemetry-strip">
+                    <div class="tap-pill mono" title="游戏局域网发现广播：从本地捕获并转发 / 从远端注入虚拟网卡">
+                      <span class="tap-dot"></span>
+                      <span>广播 <strong id="lblCapOut">0</strong> / <strong id="lblInjIn">0</strong></span>
+                    </div>
+                    <div class="sparkline-box" title="最近 40 秒总吞吐波形 (TX 蓝 / RX 绿)">
+                      <span class="spark-label">吞吐</span>
+                      <svg id="trafficSpark" viewBox="0 0 72 20" preserveAspectRatio="none">
+                        <line x1="0" y1="19" x2="72" y2="19" stroke="var(--line-strong)" stroke-width="1" stroke-dasharray="2,2"/>
+                        <polyline id="sparkTx" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="0,18 72,18"/>
+                        <polyline id="sparkRx" fill="none" stroke="var(--ok)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="0,18 72,18"/>
+                      </svg>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="squad-body" id="squadBody"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: CONNECTIVITY LAB & PREFLIGHT -->
+        <section class="view-pane" id="view-lab">
+          <!-- Preflight Auto Check Card -->
+          <div class="panel preflight-panel">
+            <div class="preflight-head">
+              <div>
+                <h2 class="panel-title">前置环境自动探测 & 就绪评估</h2>
+                <p class="panel-desc">自动检查本机公网 IPv6、STUN 保真、TUN 代理冲突，并在引擎启动后并发对所有队友执行多包 RTT/抖动互测</p>
+              </div>
+              <div class="preflight-actions">
+                <span class="badge badge-neutral" id="preflightVerdictBadge">尚未运行自检</span>
+                <button class="btn btn-primary btn-sm" id="btnRunPreflight">运行前置全项自检</button>
+              </div>
+            </div>
+            <div class="preflight-grid" id="preflightList">
+              <div class="preflight-empty">点击右侧「运行前置全项自检」自动完成本地网络准备度与队友链路互通评估</div>
+            </div>
+          </div>
+
+          <!-- Dual Column Lab: Test Server (Left) + Client Endpoint Probe & Peer Latency Table (Right) -->
+          <div class="lab-grid">
+            <!-- Left: Built-in IPv6 Test Server -->
+            <div class="panel lab-card">
+              <div class="panel-head-tight">
+                <div>
+                  <h2 class="panel-title">开启本机测试服务端 (TCP6 + UDP6)</h2>
+                  <p class="panel-desc">供好友客户端或 PowerShell Test-NetConnection 直接连入验证公网可达性</p>
+                </div>
+                <span class="badge badge-neutral" id="tsStateBadge">未开启</span>
+              </div>
+
+              <div class="ts-controls">
+                <label class="ts-field">
+                  <span>测试端口 (0=随机高位)</span>
+                  <input class="mono" id="inpTestSrvPort" type="number" min="0" max="65535" value="0" />
+                </label>
+                <label class="switch-row" title="联机启动后同时监听虚网 10.66.x.x，可直接测虚网隧道与 WinTun">
+                  <input type="checkbox" id="chkTestSrvVIP" checked />
+                  <span>同时监听虚网 IP</span>
+                </label>
+                <label class="switch-row" title="无公网 IPv6 时绑定 [::1] 供本机验证">
+                  <input type="checkbox" id="chkTestSrvLoopback" />
+                  <span>仅 ::1 回环</span>
+                </label>
+              </div>
+
+              <div class="ts-btn-row">
+                <button class="btn btn-primary" id="btnToggleTestSrv">开启 IPv6 测试服务</button>
+                <button class="btn btn-secondary btn-sm hidden" id="btnCopyTestEndpoint">复制测试地址</button>
+              </div>
+
+              <div class="ts-live-box hidden" id="tsLiveBox">
+                <div class="ts-endpoint-row">
+                  <span class="micro-label">公网监听地址</span>
+                  <code class="mono selectable" id="tsListenAddr">--</code>
+                </div>
+                <div class="ts-stats-row mono">
+                  <span>TCP 握手: <strong id="tsTcpHits">0</strong></span>
+                  <span>UDP 回声: <strong id="tsUdpHits">0</strong></span>
+                  <span class="ts-last-client" id="tsLastClient">尚无来访</span>
+                </div>
+                <div class="ts-cmd-wrap">
+                  <div class="ts-cmd-head">
+                    <span class="micro-label">PowerShell 测试命令（发给队友直接执行）</span>
+                    <button class="link-mini-btn" id="btnCopyTNC" type="button">复制命令</button>
+                  </div>
+                  <pre class="ts-cmd mono selectable" id="tsTNCCommand">--</pre>
+                  <div class="ts-vip-cmd hidden" id="tsVIPCmdRow">
+                    <span class="micro-label">虚拟网隧道测速：</span>
+                    <code class="mono selectable" id="tsVIPCmd">--</code>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right: Client Remote Probe & Peer Tunnel Ping Table -->
+            <div class="lab-card-stack">
+              <div class="panel lab-card">
+                <div class="panel-head-tight">
+                  <div>
+                    <h2 class="panel-title">远程端点连通测试（免加房直测）</h2>
+                    <p class="panel-desc">对队友发来的测试地址发起 TCP 握手 + 多发 UDP 回声测试</p>
+                  </div>
+                  <button class="link-mini-btn hidden" id="btnFillSelfTest" type="button">填入本机测试地址</button>
+                </div>
+
+                <div class="probe-input-row">
+                  <input class="mono" id="inpProbeTarget" placeholder="输入 [IPv6]:端口 或 10.66.0.1:端口..." spellcheck="false" />
+                  <select id="selProbeCount" title="UDP 测速发包数">
+                    <option value="6" selected>6 发</option>
+                    <option value="10">10 发</option>
+                    <option value="3">3 发</option>
+                  </select>
+                  <button class="btn btn-primary" id="btnRunRemoteProbe">发起探测</button>
+                </div>
+
+                <div class="probe-result-box hidden" id="remoteProbeResult"></div>
+              </div>
+
+              <div class="panel lab-card">
+                <div class="panel-head-tight">
+                  <div>
+                    <h2 class="panel-title">已加队友隧道互测明细</h2>
+                    <p class="panel-desc">基于已加密纯 IPv6 隧道（含中继路径）实测往返延迟、抖动与丢包</p>
+                  </div>
+                  <button class="btn btn-secondary btn-sm" id="btnLabPingAll">全部测速 (5发)</button>
+                </div>
+                <div class="table-scroll">
+                  <table class="clean-table">
+                    <thead>
+                      <tr>
+                        <th>队友</th>
+                        <th>路径与丢包</th>
+                        <th>延迟 / 抖动</th>
+                        <th>判定结论</th>
+                      </tr>
+                    </thead>
+                    <tbody id="peerPingTableBody">
+                      <tr><td colspan="4" class="micro-muted">启动联机并加入队友后，点击「全部测速」获取实测 RTT 与抖动数据</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="panel lab-card">
+                <div class="panel-head-tight">
+                  <div>
+                    <h2 class="panel-title">全员互通矩阵<span class="badge badge-accent badge-inline">3 人以上房间</span></h2>
+                    <p class="panel-desc">每个成员都会实测自己到其他所有人的隧道连通性并上报，能看清「队友 B ↔ 队友 C」是否打通。灰格 = 未上报，红格 = 不通，<span class="mono">未建会话</span> = VIP 冲突暂挂或尚未 PEX 介绍。</p>
+                  </div>
+                  <button class="btn btn-primary btn-sm" id="btnRunMatrix" disabled>全员互通测试</button>
+                </div>
+                <div class="table-scroll">
+                  <div id="meshMatrixBox" class="micro-muted mesh-matrix-box">启动组网并加入至少一位队友后，点击「全员互通测试」生成矩阵。</div>
+                </div>
+              </div>
+
+              <div class="panel lab-card">
+                <div class="panel-head-tight">
+                  <div>
+                    <h2 class="panel-title">虚网单播游戏通路验证</h2>
+                    <p class="panel-desc">通过 <span class="mono">SendUnicast</span> 发送魔数 ICMPv4 回声包验证虚拟 IP 路由与加解密往返是否畅通（对端为无虚拟网卡的手机测试 App 时，请以上方互通矩阵为准）。</p>
+                  </div>
+                  <button class="btn btn-secondary btn-sm" id="btnPathTestAll" disabled>全部验证</button>
+                </div>
+                <div class="table-scroll">
+                  <table class="clean-table">
+                    <thead>
+                      <tr>
+                        <th>队友</th>
+                        <th>结果</th>
+                        <th>往返</th>
+                        <th>说明</th>
+                      </tr>
+                    </thead>
+                    <tbody id="pathTestTableBody">
+                      <tr><td colspan="4" class="micro-muted">尚未验证</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: GAMES -->
+        <section class="view-pane" id="view-games">
+          <div class="pane-header-card">
+            <div>
+              <h2>经典游戏与通用局域网规则库</h2>
+              <p>核心原则：不篡改游戏协议，仅实现成员间纯 IPv6 可达与白名单/通用 UDP 广播端口透传。</p>
+            </div>
+            <div class="tap-toggles">
+              <label class="switch-row" title="开启后将在运行日志中实时输出发现广播包摘要">
+                <input type="checkbox" id="chkTapEnabled" checked />
+                <span>广播发现透视 (Tap)</span>
+              </label>
+              <label class="switch-row" title="在日志中附加报文前 32 字节十六进制载荷">
+                <input type="checkbox" id="chkTapHex" />
+                <span>记录 Hex 前缀</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="games-catalog" id="gamesCatalog"></div>
+        </section>
+
+        <!-- VIEW 4: NETWORK DIAGNOSTICS -->
+        <section class="view-pane" id="view-network">
+          <div class="diag-grid-3">
+            <div class="panel diag-card">
+              <div class="diag-head">
+                <span class="micro-label">物理 IPv6 公网</span>
+                <span class="badge badge-neutral" id="diagCarrierBadge">--</span>
+              </div>
+              <div class="diag-main mono selectable" id="diagStableV6">未检测到</div>
+              <div class="diag-kv-list">
+                <div class="kv-row"><span>临时隐私地址</span><span class="mono truncate-v6" id="diagTempV6">--</span></div>
+                <div class="kv-row"><span>国内直连 RTT</span><span class="mono" id="diagOutboundRtt">--</span></div>
+                <div class="kv-row"><span>DNS AAAA 探测</span><span class="mono" id="diagDnsStatus">--</span></div>
+              </div>
+            </div>
+
+            <div class="panel diag-card">
+              <div class="diag-head">
+                <span class="micro-label">STUN 保真与防火墙</span>
+                <span class="badge badge-neutral" id="diagStunBadge">待体检</span>
+              </div>
+              <div class="diag-main mono selectable" id="diagMappedEndpoint">--</div>
+              <div class="diag-kv-list">
+                <div class="kv-row"><span>入站连通性</span><span id="diagInbound">--</span></div>
+                <div class="kv-row"><span>专用/公用防火墙</span><span id="diagFwProfiles">--</span></div>
+                <div class="kv-row"><span>活跃防护规则</span><span class="mono" id="diagFwRules">0 条</span></div>
+              </div>
+            </div>
+
+            <div class="panel diag-card">
+              <div class="diag-head">
+                <span class="micro-label">数据面 & PacketTap 统计</span>
+                <span class="badge badge-neutral" id="diagNicBadge">WinTun</span>
+              </div>
+              <div class="diag-main mono" id="diagNicPrefix">10.66.0.1/16 · MTU 1500</div>
+              <div class="diag-counters-grid mono">
+                <div><span>广播捕获</span><strong id="cntOut">0</strong></div>
+                <div><span>扇出转发</span><strong id="cntFan">0</strong></div>
+                <div><span>注入网卡</span><strong id="cntIn">0</strong></div>
+                <div><span>去重丢弃</span><strong id="cntDedup">0</strong></div>
+                <div><span>单播 TX/RX</span><strong id="cntUni">0/0</strong></div>
+                <div><span>分片/重组</span><strong id="cntFrag">0/0</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="diag-split-2">
+            <div class="panel">
+              <div class="panel-head-tight">
+                <div>
+                  <h2 class="panel-title">IPv4 网卡与 Metric 广播路由表</h2>
+                  <p class="panel-desc">Windows 有限广播默认仅发往 Metric 最低的默认路由网卡</p>
+                </div>
+                <button class="btn btn-secondary btn-sm hidden" id="btnDiagUseRedirect">切至 sendto_redirect</button>
+              </div>
+              <div class="table-scroll">
+                <table class="clean-table">
+                  <thead>
+                    <tr>
+                      <th>网卡接口</th>
+                      <th>IPv4 地址</th>
+                      <th>Metric</th>
+                      <th>默认路由</th>
+                      <th>状态判定</th>
+                    </tr>
+                  </thead>
+                  <tbody id="adapterTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head-tight">
+                <div>
+                  <h2 class="panel-title">本机全局 IPv6 地址清单</h2>
+                  <p class="panel-desc">引擎仅绑定稳定全局后缀，规避隐私临时地址频繁失效</p>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="clean-table">
+                  <thead>
+                    <tr>
+                      <th>物理接口</th>
+                      <th>IPv6 地址</th>
+                      <th>来源类型</th>
+                      <th>选路属性</th>
+                    </tr>
+                  </thead>
+                  <tbody id="v6AddrTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: LOGS -->
+        <section class="view-pane" id="view-logs">
+          <div class="panel log-shell">
+            <div class="log-toolbar">
+              <div class="chip-group" id="logLevelGroup">
+                <button class="filter-chip active" data-level="ALL">全部</button>
+                <button class="filter-chip" data-level="TAP">TAP 发现包</button>
+                <button class="filter-chip" data-level="INFO">INFO</button>
+                <button class="filter-chip" data-level="WARN">WARN</button>
+                <button class="filter-chip" data-level="ERROR">ERROR</button>
+                <button class="filter-chip" data-level="DEBUG">DEBUG</button>
+              </div>
+              <div class="log-right-tools">
+                <div class="search-box">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="11" cy="11" r="8"/>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                  <input id="inpLogSearch" placeholder="过滤组件 / IP / 端口..." />
+                </div>
+                <label class="switch-row">
+                  <input type="checkbox" id="chkAutoScroll" checked />
+                  <span>跟随滚动</span>
+                </label>
+                <button class="btn btn-secondary btn-sm" id="btnClearLogs">清屏</button>
+              </div>
+            </div>
+            <div class="console-body mono" id="logStream"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Slide-Over Settings Drawer -->
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+  <aside class="drawer hidden" id="settingsDrawer" aria-label="高级参数与外观设置">
+    <div class="drawer-header">
+      <div>
+        <h2>参数与外观设置</h2>
+        <p class="panel-desc" id="settingsStateHint">修改的网络参数将在启动联机时应用</p>
+      </div>
+      <button class="icon-chip-btn" id="btnCloseSettings" aria-label="关闭设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"/>
+          <line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="drawer-section">
+        <h3>房间与网络参数</h3>
+        <div class="field-grid">
+          <label class="field">
+            <span>玩家昵称</span>
+            <input id="cfgLocalName" maxlength="20" value="Host" />
+          </label>
+
+          <label class="field">
+            <span>节点角色</span>
+            <select id="cfgRole">
+              <option value="host">房主 (Host)</option>
+              <option value="peer">加入队友 (Peer)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>虚拟局域网 IP (/16)</span>
+            <input class="mono" id="cfgLocalVIP" value="10.66.0.1" placeholder="10.66.0.1" />
+            <small>房主常用 10.66.0.1，队友顺延 10.66.0.2、.3 等</small>
+          </label>
+
+          <label class="field">
+            <span>本地监听 UDP 端口</span>
+            <input class="mono" id="cfgPort" type="number" min="0" max="65535" value="0" />
+            <small>建议填 0：自动绑定 32768-59999 随机高位端口防运营商拦截</small>
+          </label>
+
+          <label class="field field-full">
+            <span>局域网广播桥接模式</span>
+            <select id="cfgBridge">
+              <option value="auto">自动优选 (无冲突走 metric，有 TUN 自动绕过)</option>
+              <option value="metric">metric (调整虚拟网卡跃点数，零进程注入)</option>
+              <option value="sendto_redirect">sendto_redirect (绕过代理/加速器等低跃点 TUN 网卡)</option>
+            </select>
+          </label>
+
+          <label class="field field-full">
+            <span>虚拟网卡 MTU（重启联机后生效）</span>
+            <select id="cfgMTUMode">
+              <option value="auto">自动跟随游戏规则（老游戏默认 1500，开放世界 1170）</option>
+              <option value="1500">1500（标准全兼容，老 DirectPlay 游戏最稳妥）</option>
+              <option value="1170">1170（低分片防卡顿，适合 MC/帕鲁/现代 TCP·UDP）</option>
+            </select>
+            <small>默认保持 1500 通用全兼容；切换 1170 可避免大包在外层 IPv6 隧道内二次拆片</small>
+          </label>
+
+          <label class="toggle-card field-full">
+            <div>
+              <strong>无驱动演练模式 (Dry-Run)</strong>
+              <p>使用内存 MockNIC 模拟虚网，无需管理员权限或 WinTun 驱动</p>
+            </div>
+            <input type="checkbox" class="toggle-input" id="cfgDryRun" />
+          </label>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <h3>界面外观</h3>
+        <div class="appearance-row">
+          <span>配色方案</span>
+          <div class="theme-pills" id="themeModeGroup">
+            <button class="filter-chip active" data-theme-choice="light">浅色工作室</button>
+            <button class="filter-chip" data-theme-choice="dark">深色控制台</button>
+          </div>
+        </div>
+        <div class="appearance-row">
+          <span>主强调色</span>
+          <div class="accent-swatches" id="accentGroup">
+            <button class="swatch active" data-accent="cobalt" title="钴蓝" style="--sw:#2563eb"></button>
+            <button class="swatch" data-accent="teal" title="青碧" style="--sw:#0d9488"></button>
+            <button class="swatch" data-accent="emerald" title="翡翠" style="--sw:#059669"></button>
+            <button class="swatch" data-accent="amber" title="琥珀" style="--sw:#d97706"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="drawer-footer">
+      <button class="btn btn-ghost-danger" id="btnResetIdentity" title="生成新的 X25519 密钥与端口并清空记忆的队友列表">重置密钥/清空缓存</button>
+      <button class="btn btn-secondary" id="btnResetCfg">恢复默认</button>
+      <button class="btn btn-primary" id="btnSaveSettings">保存设置</button>
+    </div>
+  </aside>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

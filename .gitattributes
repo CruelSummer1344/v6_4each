@@ -1,0 +1,38 @@
+# Byte-order / diff hygiene
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Windows
+*.sln text eol=crlf
+*.sln.dotx text eol=crlf
+
+# Explicit binaries (never diff'd, never normalised)
+*.dll binary
+*.exe binary
+*.sys binary
+*.apk binary
+*.aab binary
+*.jar binary
+*.png binary
+*.jpg binary
+*.webp binary
+*.ico binary
+*.keystore binary
+*.jks binary
+*.zip binary
+*.7z binary
+
+# Go
+*.go text diff=golang
+go.sum -diff
+/vendor/ -diff
+
+# Linguist overrides: make GitHub's language stats reflect reality
+hook/** linguist-language=C
+android/**/*.kt linguist-language=Kotlin
+internal/ui/assets linguist-vendored
+internal/ui/assets linguist-language=JavaScript
+*.bat linguist-language=Batchfile
+docs/** linguist-documentation

@@ -1,0 +1,366 @@
+package transport
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"testing"
+	"time"
+
+	"v6_4each/internal/core"
+	"v6_4each/internal/obs"
+)
+
+func genPair(t testing.TB) ([32]byte, [32]byte) {
+	t.Helper()
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var priv, pub [32]byte
+	copy(priv[:], k.Bytes())
+	copy(pub[:], k.PublicKey().Bytes())
+	return priv, pub
+}
+
+func TestObfuscatedHeaderRandomPaddingAndChunking(t *testing.T) {
+	privA, pubA := genPair(t)
+	privB, pubB := genPair(t)
+	cA, err := NewSessionCrypto(privA, pubB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cB, err := NewSessionCrypto(privB, pubA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tagA := TagFromPubKey(pubA)
+	f1 := SealFrame(cA, msgData, tagA, pubB, []byte("hello-war3"))
+	f2 := SealFrame(cA, msgData, tagA, pubB, []byte("hello-war3"))
+
+	// Two frames with identical plaintext must produce completely distinct outer headers & ciphertexts (no static magic/tag).
+	if bytes.Equal(f1[:24], f2[:24]) {
+		t.Fatal("expected distinct randomized outer headers per packet")
+	}
+
+	gotTag, seq, aad, ct, err := UnmaskHeader(f1, pubB)
+	if err != nil || gotTag != tagA {
+		t.Fatalf("UnmaskHeader failed: tag=%x err=%v", gotTag, err)
+	}
+	pt, err := cB.Open(seq, aad, ct)
+	if err != nil || pt[0] != msgData || string(pt[1:]) != "hello-war3" {
+		t.Fatalf("decrypt failed: err=%v pt=%x", err, pt)
+	}
+	if _, err := cB.Open(seq, aad, ct); err == nil {
+		t.Fatal("expected replay protection error")
+	}
+
+	// Verify variable random padding on control packets
+	lens := make(map[int]bool)
+	for i := 0; i < 20; i++ {
+		p := PackControlWithPadding([]byte("123456789012"))
+		lens[len(p)] = true
+		unpacked, err := UnpackControlWithPadding(p, 12)
+		if err != nil || string(unpacked) != "123456789012" {
+			t.Fatalf("unpack padding failed: %v", err)
+		}
+	}
+	if len(lens) < 3 {
+		t.Fatalf("expected variable padded sizes, got %v", lens)
+	}
+
+	// Verify MTU-1500 chunking stays within 1280 IPv6 PMTU
+	big := bytes.Repeat([]byte{0x42}, 1500)
+	chunks := ChunkPacket(big)
+	if len(chunks) != 2 {
+		t.Fatalf("expected 2 chunks for 1500B packet, got %d", len(chunks))
+	}
+	r := NewReassembler()
+	if _, done, _ := r.Feed(chunks[1]); done {
+		t.Fatal("should not finish on chunk 1 alone")
+	}
+	out, done, _ := r.Feed(chunks[0])
+	if !done || !bytes.Equal(out, big) {
+		t.Fatalf("reassembly mismatch: done=%v len=%d", done, len(out))
+	}
+}
+
+func TestRandomHighPortAndAntiPCDNLimit(t *testing.T) {
+	hub, _ := obs.NewHub(obs.Config{MinLevel: slog.LevelDebug})
+	privA, pubA := genPair(t)
+	tA := NewPureIPv6Transport(hub)
+	defer tA.Close()
+
+	lo := netip.IPv6Loopback()
+	descA := core.PeerDescriptor{
+		PeerID:    "A",
+		PubKeyB64: base64.StdEncoding.EncodeToString(pubA[:]),
+		StableV6:  lo,
+		VirtualIP: netip.MustParseAddr("10.66.0.1"),
+	}
+	if err := tA.Start(context.Background(), lo, 0, privA, descA); err != nil {
+		t.Fatal(err)
+	}
+	p := tA.BoundPort()
+	if p < safePortMin || p > safePortMax || isReservedOrNoisyPort(p) {
+		t.Fatalf("expected safe high port in %d..%d, got %d", safePortMin, safePortMax, p)
+	}
+
+	// Verify anti-PCDN peer cap
+	for i := 0; i < maxPeersPerRoom; i++ {
+		_, pk := genPair(t)
+		err := tA.UpsertPeer(core.PeerDescriptor{
+			PeerID:    fmt.Sprintf("P%d", i),
+			PubKeyB64: base64.StdEncoding.EncodeToString(pk[:]),
+			StableV6:  lo,
+			Port:      40000 + uint16(i),
+			VirtualIP: netip.MustParseAddr(fmt.Sprintf("10.66.0.%d", i+2)),
+		})
+		if err != nil {
+			t.Fatalf("unexpected error adding peer %d: %v", i, err)
+		}
+	}
+	_, extraPK := genPair(t)
+	if err := tA.UpsertPeer(core.PeerDescriptor{
+		PeerID:    "overflow",
+		PubKeyB64: base64.StdEncoding.EncodeToString(extraPK[:]),
+		StableV6:  lo,
+		Port:      49999,
+		VirtualIP: netip.MustParseAddr("10.66.0.99"),
+	}); err == nil {
+		t.Fatal("expected anti-PCDN maxPeersPerRoom enforcement")
+	}
+}
+
+func TestPureIPv6TransportPunchAndMTU1500Loopback(t *testing.T) {
+	hub, _ := obs.NewHub(obs.Config{MinLevel: slog.LevelDebug})
+	privA, pubA := genPair(t)
+	privB, pubB := genPair(t)
+
+	tA := NewPureIPv6Transport(hub)
+	tB := NewPureIPv6Transport(hub)
+	defer tA.Close()
+	defer tB.Close()
+
+	lo := netip.IPv6Loopback()
+	descA := core.PeerDescriptor{
+		PeerID:    "A",
+		Name:      "Host",
+		PubKeyB64: base64.StdEncoding.EncodeToString(pubA[:]),
+		StableV6:  lo,
+		VirtualIP: netip.MustParseAddr("10.66.0.1"),
+	}
+	descB := core.PeerDescriptor{
+		PeerID:    "B",
+		Name:      "PlayerB",
+		PubKeyB64: base64.StdEncoding.EncodeToString(pubB[:]),
+		StableV6:  lo,
+		VirtualIP: netip.MustParseAddr("10.66.0.2"),
+	}
+
+	if err := tA.Start(context.Background(), lo, 0, privA, descA); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.Start(context.Background(), lo, 0, privB, descB); err != nil {
+		t.Fatal(err)
+	}
+	descA.Port = tA.BoundPort()
+	descB.Port = tB.BoundPort()
+
+	gotCh := make(chan []byte, 4)
+	tB.OnInboundPacket(func(_ string, srcVIP netip.Addr, pkt []byte) {
+		if srcVIP == descA.VirtualIP {
+			gotCh <- pkt
+		}
+	})
+
+	if err := tA.UpsertPeer(descB); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.UpsertPeer(descA); err != nil {
+		t.Fatal(err)
+	}
+
+	ronFrame := bytes.Repeat([]byte{0x34}, 1480)
+	if err := tA.SendUnicast(descB.VirtualIP, ronFrame); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case got := <-gotCh:
+		if !bytes.Equal(got, ronFrame) {
+			t.Fatalf("received frame len=%d != 1480", len(got))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for MTU 1500 IPv6 transport packet")
+	}
+
+	pingRep, err := tA.PingPeer(context.Background(), "B", 5)
+	if err != nil {
+		t.Fatalf("PingPeer failed: %v", err)
+	}
+	if pingRep.Sent != 5 || pingRep.Received != 5 || pingRep.LossPct != 0 {
+		t.Fatalf("unexpected PingPeer report: %+v", pingRep)
+	}
+
+	// Verify live Rebind switches socket port cleanly and triggers peer endpoint roaming on B
+	oldPortA := tA.BoundPort()
+	newPortA, err := tA.Rebind(context.Background(), lo, 0)
+	if err != nil || newPortA == 0 {
+		t.Fatalf("Rebind failed: newPort=%d err=%v", newPortA, err)
+	}
+	_ = oldPortA
+	roamed := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if tB.Peers()[0].Port == newPortA {
+			roamed = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !roamed {
+		t.Fatalf("expected peer B to roam to A's new port %d, got %d", newPortA, tB.Peers()[0].Port)
+	}
+	pingAfterRebind, err := tB.PingPeer(context.Background(), "A", 3)
+	if err != nil || pingAfterRebind.Received != 3 {
+		t.Fatalf("expected peer B to communicate with A after Rebind, got %+v err=%v", pingAfterRebind, err)
+	}
+}
+
+func benchmarkSendUnicastPayload(b *testing.B, payloadSize int) {
+	hub, _ := obs.NewHub(obs.Config{MinLevel: slog.LevelError})
+	privA, pubA := genPair(b)
+	privB, pubB := genPair(b)
+	tA := NewPureIPv6Transport(hub)
+	tB := NewPureIPv6Transport(hub)
+	defer tA.Close()
+	defer tB.Close()
+
+	lo := netip.IPv6Loopback()
+	descA := core.PeerDescriptor{PeerID: "A", Name: "A", PubKeyB64: base64.StdEncoding.EncodeToString(pubA[:]), StableV6: lo, VirtualIP: netip.MustParseAddr("10.66.0.1")}
+	descB := core.PeerDescriptor{PeerID: "B", Name: "B", PubKeyB64: base64.StdEncoding.EncodeToString(pubB[:]), StableV6: lo, VirtualIP: netip.MustParseAddr("10.66.0.2")}
+	if err := tA.Start(context.Background(), lo, 0, privA, descA); err != nil {
+		b.Fatal(err)
+	}
+	if err := tB.Start(context.Background(), lo, 0, privB, descB); err != nil {
+		b.Fatal(err)
+	}
+	descA.Port = tA.BoundPort()
+	descB.Port = tB.BoundPort()
+	tB.OnInboundPacket(func(string, netip.Addr, []byte) {})
+	if err := tA.UpsertPeer(descB); err != nil {
+		b.Fatal(err)
+	}
+	if err := tB.UpsertPeer(descA); err != nil {
+		b.Fatal(err)
+	}
+
+	pkt := bytes.Repeat([]byte{0x45}, payloadSize)
+	b.ReportAllocs()
+	b.SetBytes(int64(payloadSize))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := tA.SendUnicast(descB.VirtualIP, pkt); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+}
+
+func BenchmarkTransportSendUnicast1170(b *testing.B) { benchmarkSendUnicastPayload(b, 1170) }
+func BenchmarkTransportSendUnicast1480(b *testing.B) { benchmarkSendUnicastPayload(b, 1480) }
+
+func TestSealIntoAndOpenInPlaceWireCompat(t *testing.T) {
+	privA, pubA := genPair(t)
+	privB, pubB := genPair(t)
+	cA, err := NewSessionCrypto(privA, pubB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cB, err := NewSessionCrypto(privB, pubA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagA := TagFromPubKey(pubA)
+
+	// SealInto with 0x00 single-chunk prefix -> decrypted by OpenInPlace cleanly.
+	var txBuf [4096]byte
+	msg := []byte("ipv4-payload-test-12345")
+	frame := SealInto(txBuf[:0], cA, msgData, tagA, pubB, 0x00, true, msg)
+
+	sender, seq, aad, ct, err := UnmaskHeader(frame, pubB)
+	if err != nil || sender != tagA {
+		t.Fatalf("UnmaskHeader failed: sender=%x err=%v", sender, err)
+	}
+	plain, err := cB.OpenInPlace(seq, aad, ct)
+	if err != nil {
+		t.Fatalf("OpenInPlace failed: %v", err)
+	}
+	if plain[0] != msgData || plain[1] != 0x00 || !bytes.Equal(plain[2:], msg) {
+		t.Fatalf("unexpected decrypted frame: %x", plain)
+	}
+
+	// SealRelayInto round-trip compatibility
+	tagRelay := TagFromPubKey(pubB)
+	var relayBuf [4096]byte
+	inner := SealFrame(cA, msgKeepalive, tagA, pubB, []byte("ping"))
+	outer := SealRelayInto(relayBuf[:0], cA, tagA, pubB, tagRelay, inner)
+	_, seq2, aad2, ct2, err := UnmaskHeader(outer, pubB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain2, err := cB.OpenInPlace(seq2, aad2, ct2)
+	if err != nil || plain2[0] != msgRelayEnvelope || !bytes.Equal(plain2[1:9], tagRelay[:]) || !bytes.Equal(plain2[9:], inner) {
+		t.Fatalf("unexpected relay envelope output: err=%v plain=%x", err, plain2)
+	}
+}
+
+func TestSelfHealingRoutingAndBestRelaySelection(t *testing.T) {
+	hub, _ := obs.NewHub(obs.Config{MinLevel: slog.LevelError})
+	_, pubSlow := genPair(t)
+	_, pubFast := genPair(t)
+	_, pubTarget := genPair(t)
+
+	tr := NewPureIPv6Transport(hub)
+	now := time.Now()
+
+	tr.mu.Lock()
+	tr.peersByID["slow"] = &peerSession{
+		desc:  core.PeerDescriptor{PeerID: "slow", InboundOpen: true},
+		pubKey: pubSlow,
+		rttMs: 145.0,
+	}
+	tr.peersByID["slow"].lastSeenNs.Store(now.UnixNano())
+
+	tr.peersByID["fast"] = &peerSession{
+		desc:  core.PeerDescriptor{PeerID: "fast", InboundOpen: true},
+		pubKey: pubFast,
+		rttMs: 18.5,
+	}
+	tr.peersByID["fast"].lastSeenNs.Store(now.UnixNano())
+
+	tr.peersByID["target"] = &peerSession{
+		desc:      core.PeerDescriptor{PeerID: "target", InboundOpen: true},
+		pubKey:    pubTarget,
+		routeMode: core.RouteDirect,
+	}
+	tr.peersByID["target"].lastSeenNs.Store(now.Add(-peerLostThresh - time.Second).UnixNano())
+	tr.mu.Unlock()
+
+	tr.tickMaintenance(now)
+
+	tr.mu.RLock()
+	gotMode := tr.peersByID["target"].routeMode
+	gotRelay := tr.peersByID["target"].relayViaID
+	tr.mu.RUnlock()
+	if gotMode != core.RouteRelayed || gotRelay != "fast" {
+		t.Fatalf("expected stale RouteDirect to heal onto lowest-RTT relay 'fast', got mode=%s relay=%s", gotMode, gotRelay)
+	}
+}

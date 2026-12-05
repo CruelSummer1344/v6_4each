@@ -1,0 +1,297 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"v6_4each/internal/core"
+	"v6_4each/internal/diagtest"
+	"v6_4each/internal/firewall"
+	"v6_4each/internal/games"
+	"v6_4each/internal/obs"
+	"v6_4each/internal/probe"
+	sigpkg "v6_4each/internal/signal"
+	"v6_4each/internal/transport"
+	"v6_4each/internal/ui"
+	"v6_4each/internal/vnic"
+	"v6_4each/internal/watcher"
+)
+
+func buildEngineWithDeps(hub *obs.Hub, prb core.AddressProbe, nic core.VirtualNIC) (*core.Engine, core.GameRepo, error) {
+	return buildEngineWithStateAndDryRun(hub, prb, nic, nil, "")
+}
+
+func buildEngineWithState(hub *obs.Hub, prb core.AddressProbe, nic core.VirtualNIC, statePath string) (*core.Engine, core.GameRepo, error) {
+	return buildEngineWithStateAndDryRun(hub, prb, nic, nil, statePath)
+}
+
+func buildEngineWithStateAndDryRun(hub *obs.Hub, prb core.AddressProbe, nic core.VirtualNIC, dryNIC core.VirtualNIC, statePath string) (*core.Engine, core.GameRepo, error) {
+	repo, err := games.NewRepo()
+	if err != nil {
+		return nil, nil, err
+	}
+	subnet := netip.MustParsePrefix("10.66.0.0/16")
+	eng, err := core.NewEngine(core.EngineDeps{
+		Obs:        hub,
+		Bus:        core.NewEventBus(),
+		Probe:      prb,
+		Firewall:   firewall.NewStubFirewallProvider(hub),
+		Signaler:   sigpkg.NewCompactSignaler(),
+		Transport:  transport.NewPureIPv6Transport(hub),
+		VNIC:       nic,
+		DryRunVNIC: dryNIC,
+		Bridges: map[string]core.BroadcastBridge{
+			"metric":          vnic.NewMetricWinTunBridge(hub, subnet),
+			"sendto_redirect": vnic.NewSendtoRedirectBridge(hub, subnet),
+		},
+		Watcher:   watcher.NewPollingNetWatcher(hub, prb),
+		Games:     repo,
+		StatePath: statePath,
+	})
+	return eng, repo, err
+}
+
+func defaultStatePath() string {
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "v6_4Each", "v6lan_state.json")
+	}
+	return "v6lan_state.json"
+}
+
+func buildEngineForState(hub *obs.Hub, dryRun bool, statePath string) (*core.Engine, core.GameRepo, error) {
+	prb := probe.NewWindowsProbe(hub)
+	mockNIC := vnic.NewMockNIC()
+	var nic core.VirtualNIC = vnic.NewWinTunNIC(hub)
+	if dryRun {
+		nic = mockNIC
+	}
+	return buildEngineWithStateAndDryRun(hub, prb, nic, mockNIC, statePath)
+}
+
+func buildEngine(hub *obs.Hub, dryRun bool) (*core.Engine, core.GameRepo, error) {
+	return buildEngineForState(hub, dryRun, defaultStatePath())
+}
+
+func openAppWindow(url string) {
+	// Prefer native-looking Edge/Chrome --app window (FlClash-like standalone window), fallback to explorer.
+	edgePaths := []string{
+		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+	}
+	for _, p := range edgePaths {
+		if _, err := os.Stat(p); err == nil {
+			_ = exec.Command(p, "--app="+url, "--window-size=1180,780").Start()
+			return
+		}
+	}
+	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+}
+
+func main() {
+	sub := "ui"
+	if len(os.Args) > 1 {
+		sub = os.Args[1]
+	}
+
+	hub, err := obs.NewHub(obs.Config{
+		LogDir:     "logs",
+		ConsoleOut: os.Stdout,
+		MinLevel:   slog.LevelInfo,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "init obs failed: %v\n", err)
+		os.Exit(1)
+	}
+	defer hub.Close()
+
+	switch sub {
+	case "probe":
+		fs := flag.NewFlagSet("probe", flag.ExitOnError)
+		port := fs.Uint("port", 0, "UDP port for STUN port-preservation probe (0 = random high port)")
+		_ = fs.Parse(os.Args[2:])
+		eng, _, err := buildEngineForState(hub, true, "")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "init engine: %v\n", err)
+			os.Exit(1)
+		}
+		rep, err := eng.RunProbe(context.Background(), uint16(*port))
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		fmt.Println(string(b))
+		if err != nil {
+			os.Exit(1)
+		}
+
+	case "host", "join":
+		fs := flag.NewFlagSet(sub, flag.ExitOnError)
+		name := fs.String("name", sub, "player name")
+		vipStr := fs.String("vip", "10.66.0.1", "virtual IP in 10.66.0.0/16")
+		port := fs.Uint("port", 0, "UDP listen port (0 = random safe high port 32768-59999)")
+		gameID := fs.String("game", "war3_124e", "game profile ID")
+		bridge := fs.String("bridge", "auto", "auto|metric|sendto_redirect")
+		peerCode := fs.String("peer", "", "peer v6e:// join code")
+		dryRun := fs.Bool("dry-run", false, "use in-memory mock NIC (no admin/wintun required)")
+		statePath := fs.String("state", defaultStatePath(), "persistent identity/state file path")
+		_ = fs.Parse(os.Args[2:])
+
+		if sub == "join" && *vipStr == "10.66.0.1" {
+			*vipStr = "10.66.0.2"
+		}
+		vip, err := netip.ParseAddr(*vipStr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "invalid vip %q: %v\n", *vipStr, err)
+			os.Exit(1)
+		}
+		eng, _, err := buildEngineForState(hub, *dryRun, *statePath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "init engine: %v\n", err)
+			os.Exit(1)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+
+		err = eng.Start(ctx, core.RoomConfig{
+			LocalName:    *name,
+			Role:         sub,
+			Subnet:       netip.MustParsePrefix("10.66.0.0/16"),
+			LocalVIP:     vip,
+			ListenPort:   uint16(*port),
+			ActiveGameID: *gameID,
+			BridgeMode:   *bridge,
+			DryRun:       *dryRun,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "start failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("\n=== 你的纯 IPv6 加入码 ===")
+		fmt.Println(eng.Status().LocalJoinCode)
+		fmt.Println("==========================")
+		if *peerCode != "" {
+			if _, err := eng.AddJoinCode(ctx, *peerCode); err != nil {
+				fmt.Fprintf(os.Stderr, "add peer failed: %v\n", err)
+			}
+		}
+		<-ctx.Done()
+		_ = eng.Stop(context.Background())
+
+	case "ui":
+		fs := flag.NewFlagSet("ui", flag.ExitOnError)
+		addr := fs.String("addr", "127.0.0.1:17640", "WebUI listen address")
+		dryRun := fs.Bool("dry-run", false, "use mock NIC instead of WinTun")
+		noOpen := fs.Bool("no-open", false, "do not auto-open browser window")
+		statePath := fs.String("state", defaultStatePath(), "persistent identity/state file path")
+		if len(os.Args) > 1 && os.Args[1] == "ui" {
+			_ = fs.Parse(os.Args[2:])
+		}
+		eng, repo, err := buildEngineForState(hub, *dryRun, *statePath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "init engine: %v\n", err)
+			os.Exit(1)
+		}
+		_, _ = eng.RunProbe(context.Background(), 0)
+		srv := ui.NewServer(eng, hub, repo)
+		url, err := srv.Start(*addr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "start ui server: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("v6_4Each UI 已启动: %s\n", url)
+		if !*noOpen {
+			openAppWindow(url)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		<-ctx.Done()
+		_ = eng.Stop(context.Background())
+		_ = srv.Close()
+		time.Sleep(150 * time.Millisecond)
+
+	case "test-server":
+		fs := flag.NewFlagSet("test-server", flag.ExitOnError)
+		port := fs.Uint("port", 0, "TCP+UDP IPv6 port (0 = random safe high port)")
+		bindVIP := fs.String("vip", "", "optional virtual IPv4 to also listen on (e.g. 10.66.0.1)")
+		loopback := fs.Bool("loopback", false, "bind ::1 for local smoke test")
+		_ = fs.Parse(os.Args[2:])
+
+		eng, _, err := buildEngineForState(hub, true, "")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "init engine: %v\n", err)
+			os.Exit(1)
+		}
+		var v6Addr netip.Addr
+		if *loopback {
+			v6Addr = netip.IPv6Loopback()
+		} else {
+			rep, _ := eng.RunProbe(context.Background(), 0)
+			v6Addr, _ = netip.ParseAddr(rep.StableV6)
+			if !v6Addr.IsValid() {
+				fmt.Fprintln(os.Stderr, "未检测到全局稳定 IPv6 地址（可用 -loopback 本地验证）")
+				os.Exit(1)
+			}
+		}
+		var vipAddr netip.Addr
+		if strings.TrimSpace(*bindVIP) != "" {
+			vipAddr, _ = netip.ParseAddr(strings.TrimSpace(*bindVIP))
+		}
+
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+
+		mgr := diagtest.NewManager(hub)
+		defer mgr.StopServer()
+		st, err := mgr.StartServer(ctx, v6Addr, uint16(*port), vipAddr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "start test-server: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("\n=== v6_4Each IPv6 连通性测试服务已启动 ===\n")
+		fmt.Printf("监听地址 (TCP6 + UDP6): [%s]:%d\n", st.ListenV6, st.Port)
+		fmt.Printf("队友 PowerShell 校验命令:\n  %s\n", st.TNCCommand)
+		if st.VNCCommand != "" {
+			fmt.Printf("虚拟网内 PowerShell 命令:\n  %s\n", st.VNCCommand)
+		}
+		fmt.Printf("按 Ctrl+C 停止测试服务。\n\n")
+		<-ctx.Done()
+
+	case "test-peer":
+		fs := flag.NewFlagSet("test-peer", flag.ExitOnError)
+		target := fs.String("target", "", "peer test endpoint, e.g. [2408:...]:38800 or 10.66.0.1:38800")
+		count := fs.Int("count", 6, "UDP echo probe count (1..20)")
+		_ = fs.Parse(os.Args[2:])
+		if strings.TrimSpace(*target) == "" {
+			fmt.Fprintln(os.Stderr, "请指定 -target，例如: v6lan test-peer -target [2408:...]:38800")
+			os.Exit(1)
+		}
+		eng, _, err := buildEngineForState(hub, true, "")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "init engine: %v\n", err)
+			os.Exit(1)
+		}
+		rep, _ := eng.RunProbe(context.Background(), 0)
+		localV6, _ := netip.ParseAddr(rep.StableV6)
+		mgr := diagtest.NewManager(hub)
+		res, err := mgr.ProbeEndpoint(context.Background(), localV6, *target, *count)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "test-peer failed: %v\n", err)
+			os.Exit(1)
+		}
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+
+	default:
+		fmt.Println("用法: v6lan [ui|probe|host|join|test-server|test-peer]")
+		os.Exit(1)
+	}
+}

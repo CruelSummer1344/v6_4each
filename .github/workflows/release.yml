@@ -1,0 +1,125 @@
+# One release tag -> one artifact per supported platform.
+# Windows: v6lan engine + official WinTun driver.  Android: v6Tester debug APK.
+# Future platforms (macOS / Linux) add a job here when their backend lands on a branch.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build (e.g. v0.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: '1.26'
+
+jobs:
+  windows:
+    name: v6lan win64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+
+      - name: Test
+        run: go test -count=1 -race ./...
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $ver = "${{ github.event.inputs.tag || github.ref_name }}" -replace '^v',''
+          New-Item -ItemType Directory -Force dist\v6lan-$ver-win64 | Out-Null
+          go build -trimpath -ldflags "-s -w" -o dist\v6lan-$ver-win64\v6lan.exe .\cmd\v6lan
+
+      - name: Embed UAC manifest (exe prompts for administrator on launch)
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist -Recurse -Filter v6lan.exe | Select-Object -First 1
+          ./scripts/embed-manifest.ps1
+          Embed-Manifest -Exe $exe.FullName -Manifest cmd/v6lan/v6lan.manifest
+
+      - name: Stage WinTun + docs
+        shell: pwsh
+        run: |
+          $d = Get-ChildItem dist -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Force (Join-Path $d.FullName 'drivers') | Out-Null
+          Copy-Item drivers\wintun.dll, drivers\wintun-LICENSE.txt (Join-Path $d.FullName 'drivers')
+          # Verify we are shipping the genuine, signed driver
+          $sig = Get-AuthenticodeSignature (Join-Path $d.FullName 'drivers\wintun.dll')
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'WireGuard') { throw "wintun.dll signature invalid: $($sig.Status)" }
+          Copy-Item README.md, LICENSE $d.FullName
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -Directory | ForEach-Object {
+            Compress-Archive -Path "$($_.FullName)\*" -DestinationPath "$($_.Name).zip"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v6lan-win64
+          path: dist/*.zip
+
+  android:
+    name: v6Tester APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests + debug APK
+        working-directory: android
+        run: |
+          gradle testDebugUnitTest --no-daemon
+          gradle assembleDebug --no-daemon
+
+      - name: Stage
+        shell: bash
+        run: |
+          ver="${{ github.event.inputs.tag || github.ref_name }}"; ver="${ver#v}"; [ -z "$ver" ] && ver="dev"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/*.apk "dist/v6Tester-${ver}-debug.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v6Tester-android
+          path: dist/*.apk
+
+  publish:
+    name: Publish release
+    needs: [windows, android]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: artifacts/*

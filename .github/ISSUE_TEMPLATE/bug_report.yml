@@ -1,0 +1,80 @@
+name: Bug report
+description: Something does not work as expected
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug. Please fill in everything you can — "it doesn't work" reports are very hard to act on.
+        **Never paste your `v6lan_state.json` or private key here.** `v6e://` join codes reveal your public IPv6; redact the address.
+
+  - type: input
+    id: version
+    attributes:
+      label: v6lan version
+      description: Output of `v6lan version`, or the release tag / commit
+      placeholder: v0.3.0 (or "built from main @ abc1234")
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11 x64
+        - Windows 10 x64
+        - Windows (other / ARM)
+        - macOS / Linux (not supported yet — port in progress)
+        - Android (v6Tester)
+    validations:
+      required: true
+
+  - type: input
+    id: game
+    attributes:
+      label: Game / profile
+      description: Which game profile was selected (or "any")?
+      placeholder: cs16_p47 (CS 1.6 p47)
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the symptom, what you expected, and how to reproduce it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: probe
+    attributes:
+      label: Output of `v6lan probe`
+      description: Paste the JSON (redact IPv6 addresses if you like). Or copy the "preflight" summary from the UI.
+      render: json
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: From the UI "logs" page or `logs\*.jsonl`. Route-mode changes, punch/punch-ack, TAP-IN/OUT, errors.
+      render: text
+
+  - type: textarea
+    id: network
+    attributes:
+      label: Network context
+      description: Both ends on IPv6? Same ISP or cross-carrier? Phone on 4G/5G? Proxy/VPN/accelerator TUN active? Firewall profile of the v6lan adapter (Private/Public)?
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I ran `v6lan probe` and am attaching its output
+          required: true
+        - label: I am not pasting any private key / `v6lan_state.json`
+          required: true
+        - label: I searched existing issues for the same symptom
+          required: true

@@ -1,0 +1,75 @@
+[
+  {
+    "id": "war3_124e",
+    "name": "魔兽争霸3 冰封王座 (1.24e)",
+    "version_hint": "War3.exe 1.27 / Game.dll 1.24e (W3GS over UDP)",
+    "discovery_ports": [
+      { "proto": "udp", "start": 6112, "end": 6112 }
+    ],
+    "broadcast_direction": "bidirectional",
+    "min_subnet_prefix": 24,
+    "requires_mtu_1500": false,
+    "bind_mode": "wildcard_0.0.0.0",
+    "executable_hint": "War3.exe",
+    "pre_launch_hint": "W3GS 全走 UDP 6112 双向广播（F7 2F ↔ F7 30）；若本机开有低跃点代理或加速器，请使用 sendto_redirect 模式或暂停。"
+  },
+  {
+    "id": "cs16_p47",
+    "name": "CS 1.6 (Half-Life 1.1.2.5 p47)",
+    "version_hint": "build 3262 protocol 47 (GoldSrc)",
+    "discovery_ports": [
+      { "proto": "udp", "start": 27015, "end": 27020 }
+    ],
+    "broadcast_direction": "client_to_host",
+    "min_subnet_prefix": 16,
+    "requires_mtu_1500": false,
+    "bind_mode": "wildcard_0.0.0.0",
+    "executable_hint": "hl.exe",
+    "pre_launch_hint": "全员必须为 protocol 47 且在同 /16 网段 (10.66.0.0/16)；LAN 页仅点击刷新时连发 6 端口广播。"
+  },
+  {
+    "id": "ron_tp",
+    "name": "国家的崛起：王座与爱国者 (DP8)",
+    "version_hint": "Rise of Nations: T&P (DirectPlay 8, dpnl.dll)",
+    "discovery_ports": [
+      { "proto": "udp", "start": 34987, "end": 34987 }
+    ],
+    "broadcast_direction": "bidirectional_per_nic",
+    "min_subnet_prefix": 24,
+    "requires_mtu_1500": true,
+    "bind_mode": "per_adapter_ip",
+    "executable_hint": "NOcd_PATRIOTS.exe",
+    "pre_launch_hint": "必须先启动本工具创建虚拟网卡 (MTU 1500)，再启动游戏或建房；DP8 会自动绑定所有网卡。"
+  },
+  {
+    "id": "open_world",
+    "name": "开放世界 / 专服直连 (MC / 帕鲁 / VC:MP)",
+    "version_hint": "Minecraft (Java/BE) / 幻兽帕鲁 / 罪恶都市 VC:MP 等现代联机",
+    "discovery_ports": [
+      { "proto": "udp", "start": 4445, "end": 4445 }
+    ],
+    "allow_multicast": true,
+    "virtual_mtu": 1170,
+    "broadcast_direction": "bidirectional",
+    "min_subnet_prefix": 16,
+    "requires_mtu_1500": false,
+    "bind_mode": "wildcard_0.0.0.0",
+    "executable_hint": "javaw.exe / PalServer",
+    "pre_launch_hint": "已预设 1170 低分片 MTU（消除大包二次分片）并支持 MC 局域网组播 224.0.2.60:4445；MC/帕鲁(8211)/罪恶都市(5192)亦可直接填房主虚拟 IP:端口 直连。"
+  },
+  {
+    "id": "generic_lan",
+    "name": "通用局域网模式 (全部游戏 / 自定义)",
+    "version_hint": "红警2 / 帝国时代 / 星际 / 求生之路等通用 IPv4 局域网",
+    "discovery_ports": [],
+    "broadcast_all_ports": true,
+    "allow_multicast": true,
+    "virtual_mtu": 1500,
+    "broadcast_direction": "bidirectional",
+    "min_subnet_prefix": 16,
+    "requires_mtu_1500": false,
+    "bind_mode": "wildcard_0.0.0.0",
+    "executable_hint": "*",
+    "pre_launch_hint": "默认 MTU 1500 全兼容模式并自动透传非噪声 UDP 广播；玩帝国时代决定版或现代游戏可在「参数与外观」切换 MTU 1170 降低分片卡顿。"
+  }
+]

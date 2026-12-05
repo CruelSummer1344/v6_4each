@@ -1,34 +1,52 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-
-# Test binary, built with `go test -c`
+# ---- Go ----
+/bin/
+/dist/
+/v6lan
+/v6lan.exe
+/v6lan-*.exe
 *.test
-
-# Code coverage profiles and other test artifacts
+*.test.exe
 *.out
-coverage.html
-coverage.txt
-coverage.xml
-*.coverprofile
-profile.cov
+*.prof
+coverage.*
+__debug_bin*
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
+# ---- Build outputs (the official signed drivers\wintun.dll IS committed; hook DLLs you build are not) ----
+/hook/**/*.dll
+*.sys
 
-# Go workspace file
-go.work
-go.work.sum
+# ---- Runtime state & logs (contain node private keys!) ----
+logs/
+*.log
+v6lan_state.json
+v6lan_state.json.tmp
+node*.json
 
-# env file
-.env
+# ---- Android / Gradle ----
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*/build/
+android/captures/
+android/.cxx/
+android/*.apk
+android/*.aab
+android/app/*.apk
+android/*.keystore
+android/*.jks
+android/key.properties
+*.iml
 
-# Editor/IDE
-# .idea/
-# .vscode/
+# ---- Editors / OS ----
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/

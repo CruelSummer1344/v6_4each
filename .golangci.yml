@@ -1,0 +1,99 @@
+run:
+  timeout: 5m
+  build-tags:
+    - windows
+
+linters:
+  disable-all: true
+  enable:
+    - asasalint
+    - asciicheck
+    - bodyclose
+    - contextcheck
+    - copyloopvar
+    - dogsled
+    - durationcheck
+    - errcheck
+    - errorlint
+    - exhaustive
+    - gocheckcompilerdirectives
+    - gochecksumtype
+    - gocritic
+    - gocyclo
+    - govet
+    - ineffassign
+    - makezero
+    - misspell
+    - musttag
+    - nakedret
+    - nilerr
+    - noctx
+    - nosprintfhost
+    - prealloc
+    - predeclared
+    - reassign
+    - revive
+    - staticcheck
+    - tparallel
+    - unconvert
+    - unparam
+    - unused
+    - usestdlibvars
+    - wastedassign
+    - whitespace
+    - wsl_v5
+
+settings:
+  gocyclo:
+    min-complexity: 30
+  gocritic:
+    enabled-tags:
+      - diagnostic
+      - style
+    disabled-checks:
+      - hugeParam
+      - rangeValCopy
+  revive:
+    severity: warning
+    rules:
+      - name: package-comments
+        disabled: true
+      - name: exported
+        disabled: true
+  errcheck:
+    check-blank: true
+    exclude-functions:
+      - (net.Conn).Close
+      - (io.Closer).Close
+  staticcheck:
+    checks: ["all", "-QF1001", "-QF1003", "-ST1000", "-ST1003", "-ST1020", "-ST1021", "-ST1022"]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  exclude-rules:
+    - path: _test\.go
+      linters:
+        - errcheck
+        - gosec
+        - noctx
+        - bodyclose
+        - gocritic
+        - unparam
+    - path: internal/ui/assets
+      linters:
+        - all
+
+formatters:
+  enable:
+    - gofmt
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      module-path: v6_4each
+      extra-rules: false
+  exclusions:
+    rules:
+      - path: _test\.go
+        text: "should not use dot imports"
