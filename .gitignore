@@ -1,34 +1,43 @@
-# ---- Go ----
-/bin/
-/dist/
-/v6lan
-/v6lan.exe
-/v6lan-*.exe
+# If you prefer the allow list template instead of the deny list, see community template:
+# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
+#
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+# bundled WinTun driver is tracked on purpose
+!drivers/wintun.dll
+
+# Test binary, built with `go test -c`
 *.test
-*.test.exe
+
+# Code coverage profiles and other test artifacts
 *.out
-*.prof
-coverage.*
-__debug_bin*
+coverage.html
+coverage.txt
+coverage.xml
+*.coverprofile
+profile.cov
 
-# ---- Build outputs (the official signed drivers\wintun.dll IS committed; hook DLLs you build are not) ----
-/hook/**/*.dll
-*.sys
+# Dependency directories (remove the comment below to include it)
+# vendor/
 
-# ---- Runtime state & logs (contain node private keys!) ----
-logs/
-*.log
+# Go workspace file
+go.work
+go.work.sum
+
+# env file
+.env
+
+# Editor/IDE
+# .idea/
+# .vscode/
+
+# ---- v6_4Each runtime state (contains the node private key) & logs ----
 v6lan_state.json
 v6lan_state.json.tmp
-node*.json
+logs/
+*.log
 
-# ---- Editors / OS ----
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-.DS_Store
-Thumbs.db
-Desktop.ini
-$RECYCLE.BIN/
