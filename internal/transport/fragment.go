@@ -8,35 +8,47 @@ import (
 )
 
 const (
-	// MaxInnerChunk keeps outer IPv6 UDP payload under 1280-byte IPv6 minimum MTU:
+	// MaxInnerChunk keeps direct outer IPv6 UDP payload under 1280-byte IPv6 minimum MTU:
 	// 1170 chunk + 5 fragHdr + 1 msgType + 40 wire/GCM + 40 IPv6 + 8 UDP = 1264 <= 1280.
 	MaxInnerChunk = 1170
-	maxTotalFrags = 16
-	fragSlotCap   = 64
-	fragTTL       = 600 * time.Millisecond
+	// MaxRelayedInnerChunk keeps 1..3-hop peel-and-rewrap relayed packets under 1280-byte IPv6 MTU:
+	// IPv6(40) + UDP(8) + Outer0x0E(50) + Inner0x01(24+1+5+1120+16=1166) = 1264 <= 1280.
+	MaxRelayedInnerChunk = 1120
+	maxTotalFrags        = 16
+	fragSlotCap          = 128
+	fragTTL              = 1200 * time.Millisecond
 )
 
 var globalMsgID atomic.Uint32
 
 // ChunkPacket wraps an inner IPv4 packet (e.g., up to WinTun MTU 1500+) into 1 or more
-// PMTU-1280 safe payloads. Packets <= MaxInnerChunk carry only a 1-byte header (0x00).
+// PMTU-1280 safe payloads using MaxInnerChunk.
 func ChunkPacket(pkt []byte) [][]byte {
-	if len(pkt) <= MaxInnerChunk {
+	return ChunkPacketWithLimit(pkt, MaxInnerChunk)
+}
+
+// ChunkPacketWithLimit splits pkt into 1 or more chunks of at most maxChunk bytes.
+// Packets <= maxChunk carry only a 1-byte header (0x00).
+func ChunkPacketWithLimit(pkt []byte, maxChunk int) [][]byte {
+	if maxChunk <= 0 {
+		maxChunk = MaxInnerChunk
+	}
+	if len(pkt) <= maxChunk {
 		out := make([]byte, 1+len(pkt))
 		out[0] = 0x00
 		copy(out[1:], pkt)
 		return [][]byte{out}
 	}
 
-	total := (len(pkt) + MaxInnerChunk - 1) / MaxInnerChunk
+	total := (len(pkt) + maxChunk - 1) / maxChunk
 	if total > maxTotalFrags {
 		return nil
 	}
 	msgID := uint16(globalMsgID.Add(1))
 	chunks := make([][]byte, 0, total)
 	for i := 0; i < total; i++ {
-		start := i * MaxInnerChunk
-		end := start + MaxInnerChunk
+		start := i * maxChunk
+		end := start + maxChunk
 		if end > len(pkt) {
 			end = len(pkt)
 		}

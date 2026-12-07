@@ -20,6 +20,9 @@ const (
 	msgMatrixAck     byte = 0x0A
 	msgMatrixReport  byte = 0x0B
 	msgVIPSuggest    byte = 0x0C
+	msgPunchSync     byte = 0x0D
+	msgRoutedRelay   byte = 0x0E
+	msgLinkState     byte = 0x0F
 
 	// Wire layout (zero static magic bytes, zero cleartext tags, zero cleartext counters):
 	//   [0:8]   8B CSPRNG random salt
@@ -122,6 +125,29 @@ func SealRelayInto(dst []byte, sc *SessionCrypto, sender PeerTag, receiverPub [3
 	plain[0] = msgRelayEnvelope
 	copy(plain[1:9], targetTag[:])
 	copy(plain[9:], innerFrame)
+	ct := sc.SealWithCounterInto(plain[:0], counter, hdr, plain)
+	return buf[:wireHeaderLen+len(ct)]
+}
+
+// SealRoutedRelayInto wraps an encrypted inner frame inside a hop-by-hop peelable multi-hop relay
+// envelope (msgRoutedRelay 0x0E) carrying a decrementing TTL so 1..3 hop relays always add exactly
+// 50 bytes of outer overhead (<= 1264B total IPv6 UDP wire packet when inner chunk <= 1120B).
+func SealRoutedRelayInto(dst []byte, sc *SessionCrypto, sender PeerTag, receiverPub [32]byte, ttl uint8, targetTag PeerTag, innerFrame []byte) []byte {
+	totalCap := wireHeaderLen + 1 + 1 + 8 + len(innerFrame) + 16
+	if cap(dst) < totalCap {
+		dst = make([]byte, 0, totalCap)
+	}
+	buf := dst[:wireHeaderLen+1+1+8+len(innerFrame)]
+	hdr := buf[:wireHeaderLen]
+
+	counter := sc.NextCounter()
+	writeMaskedHeader(hdr, sender, receiverPub, counter)
+
+	plain := buf[wireHeaderLen:]
+	plain[0] = msgRoutedRelay
+	plain[1] = ttl
+	copy(plain[2:10], targetTag[:])
+	copy(plain[10:], innerFrame)
 	ct := sc.SealWithCounterInto(plain[:0], counter, hdr, plain)
 	return buf[:wireHeaderLen+len(ct)]
 }

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/sha256"
 	"net/netip"
 	"time"
 )
@@ -152,6 +153,9 @@ type PeerTelemetry struct {
 	PeerID         string        `json:"peer_id"`
 	RouteMode      PeerRouteMode `json:"route_mode"`
 	RelayVia       string        `json:"relay_via,omitempty"`
+	RelayHops      int           `json:"relay_hops,omitempty"`
+	RelayPath      []string      `json:"relay_path,omitempty"`
+	Bypassed       bool          `json:"bypassed,omitempty"`
 	Endpoint       string        `json:"endpoint"`
 	RTTMs          float64       `json:"rtt_ms"`
 	RTTVarMs       float64       `json:"rtt_var_ms,omitempty"`
@@ -201,16 +205,109 @@ type NICInfo struct {
 
 // RoomConfig defines session startup configuration.
 type RoomConfig struct {
-	RoomID       string       `json:"room_id"`
-	LocalName    string       `json:"local_name"`
-	Role         string       `json:"role"` // "host" | "peer"
-	Subnet       netip.Prefix `json:"subnet"`
-	LocalVIP     netip.Addr   `json:"local_vip"`
-	ListenPort   uint16       `json:"listen_port"`
-	ActiveGameID string       `json:"active_game_id"`
-	BridgeMode   string       `json:"bridge_mode"`        // "auto" | "metric" | "sendto_redirect"
-	MTUMode      string       `json:"mtu_mode,omitempty"` // "auto" | "1500" | "1170"
-	DryRun       bool         `json:"dry_run"`
+	RoomID             string       `json:"room_id"`
+	LocalName          string       `json:"local_name"`
+	Role               string       `json:"role"` // "host" | "peer"
+	Subnet             netip.Prefix `json:"subnet"`
+	LocalVIP           netip.Addr   `json:"local_vip"`
+	ListenPort         uint16       `json:"listen_port"`
+	ActiveGameID       string       `json:"active_game_id"`
+	BridgeMode         string       `json:"bridge_mode"`                    // "auto" | "metric" | "sendto_redirect"
+	MTUMode            string       `json:"mtu_mode,omitempty"`             // "auto" | "1500" | "1170"
+	DryRun             bool         `json:"dry_run"`
+	AllowRelay         *bool        `json:"allow_relay,omitempty"`          // default true
+	AutoBypassDegraded *bool        `json:"auto_bypass_degraded,omitempty"` // default false (opt-in to avoid relay storms)
+	MaxRelayHops       int          `json:"max_relay_hops,omitempty"`        // default 2 (allowed 1..3)
+	RelayRateLimitKbps *int         `json:"relay_rate_limit_kbps,omitempty"` // default 0 (unlimited / disabled)
+}
+
+// ResolvedRoutingConfig holds concrete effective mesh routing parameters.
+type ResolvedRoutingConfig struct {
+	AllowRelay         bool `json:"allow_relay"`
+	AutoBypassDegraded bool `json:"auto_bypass_degraded"`
+	MaxRelayHops       int  `json:"max_relay_hops"`
+	RelayRateLimitKbps int  `json:"relay_rate_limit_kbps"`
+}
+
+// ResolveRoutingConfig fills safe defaults for decentralized mesh routing parameters.
+func ResolveRoutingConfig(cfg RoomConfig) ResolvedRoutingConfig {
+	allow := true
+	if cfg.AllowRelay != nil {
+		allow = *cfg.AllowRelay
+	}
+	bypass := false
+	if cfg.AutoBypassDegraded != nil {
+		bypass = *cfg.AutoBypassDegraded
+	}
+	hops := cfg.MaxRelayHops
+	if hops <= 0 {
+		hops = 2
+	}
+	if hops > 3 {
+		hops = 3
+	}
+	rate := 0
+	if cfg.RelayRateLimitKbps != nil {
+		rate = *cfg.RelayRateLimitKbps
+		if rate < 0 {
+			rate = 0
+		}
+	}
+	return ResolvedRoutingConfig{
+		AllowRelay:         allow,
+		AutoBypassDegraded: bypass,
+		MaxRelayHops:       hops,
+		RelayRateLimitKbps: rate,
+	}
+}
+
+// DefaultPeerVIP deterministically maps a peerID into 10.66.0.10..10.66.0.250 (241 slots)
+// so multi-player peers avoid colliding on 10.66.0.2 out of the box.
+func DefaultPeerVIP(peerID string) netip.Addr {
+	if peerID == "" {
+		return netip.AddrFrom4([4]byte{10, 66, 0, 2})
+	}
+	sum := sha256.Sum256([]byte("v6_4each/vip/" + peerID))
+	slot := uint32(sum[0])<<8 | uint32(sum[1])
+	octet := byte(10 + (slot % 241))
+	return netip.AddrFrom4([4]byte{10, 66, 0, octet})
+}
+
+// TopologyNode represents one participant in the decentralized mesh graph.
+type TopologyNode struct {
+	PeerID      string        `json:"peer_id"`
+	Name        string        `json:"name"`
+	VIP         string        `json:"vip"`
+	Role        string        `json:"role,omitempty"`
+	Carrier     string        `json:"carrier,omitempty"`
+	IsSelf      bool          `json:"is_self,omitempty"`
+	Online      bool          `json:"online"`
+	RouteMode   PeerRouteMode `json:"route_mode,omitempty"`
+	RelayVia    string        `json:"relay_via,omitempty"`
+	RelayHops   int           `json:"relay_hops,omitempty"`
+	RelayPath   []string      `json:"relay_path,omitempty"`
+	Bypassed    bool          `json:"bypassed,omitempty"`
+	RTTMs       float64       `json:"rtt_ms,omitempty"`
+	LossPct     float64       `json:"loss_pct,omitempty"`
+	InboundOpen bool          `json:"inbound_open,omitempty"`
+}
+
+// TopologyEdge represents a measured link between two nodes in the mesh graph.
+type TopologyEdge struct {
+	From    string  `json:"from"`
+	To      string  `json:"to"`
+	RTTMs   float64 `json:"rtt_ms"`
+	LossPct float64 `json:"loss_pct"`
+	Direct  bool    `json:"direct"`
+	Active  bool    `json:"active"`
+}
+
+// TopologySnapshot is a live graph snapshot for UI rendering and diagnostics.
+type TopologySnapshot struct {
+	SelfPeerID string         `json:"self_peer_id,omitempty"`
+	Nodes      []TopologyNode `json:"nodes"`
+	Edges      []TopologyEdge `json:"edges"`
+	At         time.Time      `json:"at"`
 }
 
 // ResolveVirtualMTU determines the effective WinTun adapter MTU using explicit user preference
@@ -243,9 +340,12 @@ type EngineStatus struct {
 	ActiveGame    GameProfile     `json:"active_game"`
 	Peers         []PeerInfo      `json:"peers"`
 	StartedAt     time.Time       `json:"started_at"`
-	Matrix        []MatrixReport  `json:"matrix"`
-	PathTests     []PathTestResult `json:"path_tests"`
-	VIPSuggest    *VIPSuggestion  `json:"vip_suggest,omitempty"`
+	Matrix        []MatrixReport        `json:"matrix"`
+	PathTests     []PathTestResult      `json:"path_tests"`
+	VIPSuggest    *VIPSuggestion        `json:"vip_suggest,omitempty"`
+	Topology      *TopologySnapshot     `json:"topology,omitempty"`
+	Routing       ResolvedRoutingConfig `json:"routing"`
+	DefaultPeerIP string                `json:"default_peer_vip,omitempty"`
 }
 
 // MatrixCell is one measured link from a reporting node to ToPeerID.

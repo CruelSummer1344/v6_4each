@@ -2,10 +2,11 @@ package core
 
 import "encoding/binary"
 
-// DefaultMaxTCPMSS caps TCP segment payload at 1116 bytes so IPv4 (20B) + TCP with
-// RFC 1323 Timestamps/SACK options (32B) stays <= 1170B (MaxInnerChunk), preventing
-// double-UDP fragmentation while keeping WinTun adapter MTU at standard 1500.
-const DefaultMaxTCPMSS uint16 = 1116
+// DefaultMaxTCPMSS caps TCP segment payload at 1068 bytes so IPv4 (20B) + TCP with
+// RFC 1323 Timestamps/SACK options (32B) stays <= 1120B (MaxRelayedInnerChunk <= MaxInnerChunk),
+// preventing double-UDP fragmentation on BOTH direct (1170B) and multi-hop relayed (1120B) paths
+// while keeping WinTun adapter MTU at standard 1500.
+const DefaultMaxTCPMSS uint16 = 1068
 
 // OnesComplementSum folds data into init using standard RFC 1071 16-bit one's complement arithmetic.
 func OnesComplementSum(init uint16, data []byte) uint16 {

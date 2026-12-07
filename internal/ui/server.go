@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"v6_4each/internal/core"
@@ -28,19 +29,63 @@ type Server struct {
 	diag   *diagtest.Manager
 	mux    *http.ServeMux
 	srv    *http.Server
+
+	mu         sync.RWMutex
+	logDir     string
+	onShutdown func()
+	onFocus    func()
+	focusSubs  map[chan struct{}]struct{}
 }
 
 // NewServer creates a local WebUI HTTP/SSE server bound only to 127.0.0.1.
 func NewServer(engine *core.Engine, hub *obs.Hub, games core.GameRepo) *Server {
 	s := &Server{
-		engine: engine,
-		hub:    hub,
-		games:  games,
-		diag:   diagtest.NewManager(hub),
-		mux:    http.NewServeMux(),
+		engine:    engine,
+		hub:       hub,
+		games:     games,
+		diag:      diagtest.NewManager(hub),
+		mux:       http.NewServeMux(),
+		logDir:    "logs",
+		focusSubs: make(map[chan struct{}]struct{}),
 	}
 	s.routes()
 	return s
+}
+
+// SetLogDir overrides the directory where diagnostic bundles are exported.
+func (s *Server) SetLogDir(dir string) {
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	s.mu.Lock()
+	s.logDir = dir
+	s.mu.Unlock()
+}
+
+// SetOnShutdown registers a callback invoked when the user clicks "彻底退出" in WebUI.
+func (s *Server) SetOnShutdown(fn func()) {
+	s.mu.Lock()
+	s.onShutdown = fn
+	s.mu.Unlock()
+}
+
+// SetOnFocus registers a callback invoked when a second instance or tray requests showing the native window.
+func (s *Server) SetOnFocus(fn func()) {
+	s.mu.Lock()
+	s.onFocus = fn
+	s.mu.Unlock()
+}
+
+// TriggerFocus broadcasts a ui_focus SSE notification to all open WebUI tabs.
+func (s *Server) TriggerFocus() {
+	s.mu.RLock()
+	for ch := range s.focusSubs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	s.mu.RUnlock()
 }
 
 func (s *Server) routes() {
@@ -71,7 +116,7 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, map[string]any{"games": s.games.List()})
 	})
 
-	s.mux.HandleFunc("/api/game", func(w http.ResponseWriter, r *http.Request) {
+	handleSelectGame := func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			GameID string `json:"game_id"`
 		}
@@ -84,9 +129,11 @@ func (s *Server) routes() {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})
+	}
+	s.mux.HandleFunc("/api/game", handleSelectGame)
+	s.mux.HandleFunc("/api/games/select", handleSelectGame)
 
-	s.mux.HandleFunc("/api/game/custom", func(w http.ResponseWriter, r *http.Request) {
+	handleCustomGame := func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			BroadcastAllPorts bool             `json:"broadcast_all_ports"`
 			PortsSpec         string           `json:"ports_spec"`
@@ -115,7 +162,9 @@ func (s *Server) routes() {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "game": g})
-	})
+	}
+	s.mux.HandleFunc("/api/game/custom", handleCustomGame)
+	s.mux.HandleFunc("/api/games/generic", handleCustomGame)
 
 	s.mux.HandleFunc("/api/probe", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -132,34 +181,59 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("/api/start", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			LocalName    string `json:"local_name"`
-			Role         string `json:"role"`
-			LocalVIP     string `json:"local_vip"`
-			ListenPort   uint16 `json:"listen_port"`
-			ActiveGameID string `json:"active_game_id"`
-			BridgeMode   string `json:"bridge_mode"`
-			MTUMode      string `json:"mtu_mode"`
-			DryRun       bool   `json:"dry_run"`
+			LocalName          string `json:"local_name"`
+			Role               string `json:"role"`
+			LocalVIP           string `json:"local_vip"`
+			ListenPort         uint16 `json:"listen_port"`
+			ActiveGameID       string `json:"active_game_id"`
+			BridgeMode         string `json:"bridge_mode"`
+			MTUMode            string `json:"mtu_mode"`
+			DryRun             bool   `json:"dry_run"`
+			AllowRelay         *bool  `json:"allow_relay,omitempty"`
+			AutoBypassDegraded *bool  `json:"auto_bypass_degraded,omitempty"`
+			MaxRelayHops       int    `json:"max_relay_hops,omitempty"`
+			RelayRateLimitKbps *int   `json:"relay_rate_limit_kbps,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		vip, err := netip.ParseAddr(body.LocalVIP)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
+		var vip netip.Addr
+		if strings.TrimSpace(body.LocalVIP) != "" {
+			var err error
+			vip, err = netip.ParseAddr(strings.TrimSpace(body.LocalVIP))
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
 		}
+		prevRoom := s.engine.Status().Room
 		cfg := core.RoomConfig{
-			LocalName:    body.LocalName,
-			Role:         body.Role,
-			Subnet:       netip.MustParsePrefix("10.66.0.0/16"),
-			LocalVIP:     vip,
-			ListenPort:   body.ListenPort,
-			ActiveGameID: body.ActiveGameID,
-			BridgeMode:   body.BridgeMode,
-			MTUMode:      body.MTUMode,
-			DryRun:       body.DryRun,
+			LocalName:          body.LocalName,
+			Role:               body.Role,
+			Subnet:             netip.MustParsePrefix("10.66.0.0/16"),
+			LocalVIP:           vip,
+			ListenPort:         body.ListenPort,
+			ActiveGameID:       body.ActiveGameID,
+			BridgeMode:         body.BridgeMode,
+			MTUMode:            body.MTUMode,
+			DryRun:             body.DryRun,
+			AllowRelay:         prevRoom.AllowRelay,
+			AutoBypassDegraded: prevRoom.AutoBypassDegraded,
+			MaxRelayHops:       prevRoom.MaxRelayHops,
+			RelayRateLimitKbps: prevRoom.RelayRateLimitKbps,
+		}
+		if body.AllowRelay != nil {
+			cfg.AllowRelay = body.AllowRelay
+		}
+		if body.AutoBypassDegraded != nil {
+			cfg.AutoBypassDegraded = body.AutoBypassDegraded
+		}
+		if body.MaxRelayHops > 0 {
+			cfg.MaxRelayHops = body.MaxRelayHops
+		}
+		if body.RelayRateLimitKbps != nil {
+			cfg.RelayRateLimitKbps = body.RelayRateLimitKbps
 		}
 		if err := s.engine.Start(context.Background(), cfg); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -178,11 +252,15 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("/api/peers/add", s.handleAddPeer)
 	s.mux.HandleFunc("/api/mesh/matrix", s.handleMeshMatrix)
+	s.mux.HandleFunc("/api/mesh/topology", s.handleMeshTopology)
 	s.mux.HandleFunc("/api/mesh/path-test", s.handleMeshPathTest)
 	s.mux.HandleFunc("/api/mesh/suggest-vip", s.handleMeshSuggestVIP)
 	s.mux.HandleFunc("/api/mesh/auto-vip", s.handleMeshAutoVIP)
 	s.mux.HandleFunc("/api/mesh/apply-vip", s.handleMeshApplyVIP)
 	s.mux.HandleFunc("/api/mesh/dismiss-vip", s.handleMeshDismissVIP)
+	s.mux.HandleFunc("/api/routing/config", s.handleRoutingConfig)
+	s.mux.HandleFunc("/api/ui/focus", s.handleUIFocus)
+	s.mux.HandleFunc("/api/shutdown", s.handleShutdown)
 
 	s.mux.HandleFunc("/api/peers/remove", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -362,7 +440,10 @@ func (s *Server) routes() {
 	})
 
 	s.mux.HandleFunc("/api/diag/export", func(w http.ResponseWriter, r *http.Request) {
-		path, err := s.hub.ExportDiagnosticFile("logs", 1500, map[string]obs.DiagnosticContributor{
+		s.mu.RLock()
+		logDir := s.logDir
+		s.mu.RUnlock()
+		path, err := s.hub.ExportDiagnosticFile(logDir, 1500, map[string]obs.DiagnosticContributor{
 			"engine_status": func() any { return s.engine.Status() },
 			"games":         func() any { return s.games.List() },
 			"test_server":   func() any { return s.diag.Status() },
@@ -398,6 +479,16 @@ func (s *Server) routes() {
 		})
 		defer unsubBus()
 
+		focusCh := make(chan struct{}, 2)
+		s.mu.Lock()
+		s.focusSubs[focusCh] = struct{}{}
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			delete(s.focusSubs, focusCh)
+			s.mu.Unlock()
+		}()
+
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 
@@ -421,6 +512,9 @@ func (s *Server) routes() {
 				_, _ = w.Write([]byte("event: log\ndata: "))
 				_, _ = w.Write(b)
 				_, _ = w.Write([]byte("\n\n"))
+				flusher.Flush()
+			case <-focusCh:
+				_, _ = w.Write([]byte("event: ui_focus\ndata: {}\n\n"))
 				flusher.Flush()
 			case <-statusCh:
 				pushStatus()
@@ -524,9 +618,55 @@ func (s *Server) handleMeshDismissVIP(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleMeshTopology(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"topology": s.engine.Topology()})
+}
+
+func (s *Server) handleRoutingConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, map[string]any{"routing": s.engine.Status().Routing})
+		return
+	}
+	var body core.ResolvedRoutingConfig
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	resolved := s.engine.UpdateRoutingConfig(r.Context(), body)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "routing": resolved})
+}
+
+func (s *Server) handleUIFocus(w http.ResponseWriter, _ *http.Request) {
+	s.mu.RLock()
+	fn := s.onFocus
+	s.mu.RUnlock()
+	focusedNative := false
+	if fn != nil {
+		focusedNative = true
+		go fn()
+	}
+	s.TriggerFocus()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "focused_native": focusedNative})
+}
+
+func (s *Server) handleShutdown(w http.ResponseWriter, _ *http.Request) {
+	s.mu.RLock()
+	fn := s.onShutdown
+	s.mu.RUnlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopping": true})
+	if fn != nil {
+		go func() {
+			time.Sleep(60 * time.Millisecond)
+			fn()
+		}()
+	}
+}
+
 func (s *Server) statusSnapshot() map[string]any {
+	st := s.engine.Status()
 	return map[string]any{
-		"status":      s.engine.Status(),
+		"status":      st,
+		"topology":    st.Topology,
 		"counters":    s.hub.Tap.Snapshot(),
 		"test_server": s.diag.Status(),
 	}

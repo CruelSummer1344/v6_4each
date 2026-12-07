@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -105,6 +106,8 @@ func (t *stubTransport) MatrixSnapshot() []MatrixReport                         
 func (t *stubTransport) SendVIPSuggestion(string, string, string) error           { return nil }
 func (t *stubTransport) PendingVIPSuggestion() *VIPSuggestion                     { return nil }
 func (t *stubTransport) ClearVIPSuggestion()                                      {}
+func (t *stubTransport) UpdateRoutingConfig(ResolvedRoutingConfig)                {}
+func (t *stubTransport) Topology() TopologySnapshot                               { return TopologySnapshot{} }
 func (t *stubTransport) Close() error                                             { return nil }
 
 func TestEngineLifecycleAndConflictSelection(t *testing.T) {
@@ -364,5 +367,30 @@ func TestEngineDualHostRejectedAndPersistConcurrent(t *testing.T) {
 	wg.Wait()
 	if st, ok := loadPersistedState(statePath); !ok || st.Room.ActiveGameID != "war3_124e" {
 		t.Fatalf("expected persisted state active_game_id='war3_124e', got ok=%v st=%+v", ok, st.Room)
+	}
+}
+
+func TestStateStoreAtomicPIDTmp(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "v6lan_state.json")
+	st := PersistedState{
+		PrivKeyB64: "priv",
+		PubKeyB64:  "pub",
+		LastPort:   45678,
+		Room:       RoomConfig{LocalName: "Player1", Role: "peer"},
+	}
+	if err := savePersistedState(path, st); err != nil {
+		t.Fatalf("savePersistedState: %v", err)
+	}
+	loaded, ok := loadPersistedState(path)
+	if !ok || loaded.LastPort != 45678 || loaded.Room.LocalName != "Player1" {
+		t.Fatalf("loaded state mismatch: ok=%v st=%+v", ok, loaded)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "v6lan_state.json" {
+		t.Fatalf("expected no leftover PID .tmp files, got %v", entries)
 	}
 }

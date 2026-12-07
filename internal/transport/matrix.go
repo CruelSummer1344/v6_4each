@@ -362,15 +362,26 @@ func (t *PureIPv6Transport) sendEncryptedLocked(s *peerSession, msgType byte, pl
 	if s.crypto == nil {
 		return errors.New("session key not ready")
 	}
-	innerPtr := txFramePool.Get().(*[4096]byte)
+	innerPtr := txFramePool.Get().(*[8192]byte)
 	defer txFramePool.Put(innerPtr)
 	frame := SealInto(innerPtr[:0], s.crypto, msgType, t.localTag, s.pubKey, 0, false, plain)
 	dst := s.endpoint
 	if s.routeMode == core.RouteRelayed && s.relayViaID != "" {
 		if rp := t.peersByID[s.relayViaID]; rp != nil && rp.crypto != nil && rp.endpoint.IsValid() {
-			outerPtr := txFramePool.Get().(*[4096]byte)
+			outerPtr := txFramePool.Get().(*[8192]byte)
 			defer txFramePool.Put(outerPtr)
-			frame = SealRelayInto(outerPtr[:0], rp.crypto, t.localTag, rp.pubKey, s.tag, frame)
+			hops := s.relayHops
+			if hops < 1 {
+				hops = 1
+			}
+			if hops > 3 {
+				hops = 3
+			}
+			if rp.supportsRoutedRelay || hops > 1 {
+				frame = SealRoutedRelayInto(outerPtr[:0], rp.crypto, t.localTag, rp.pubKey, uint8(hops), s.tag, frame)
+			} else {
+				frame = SealRelayInto(outerPtr[:0], rp.crypto, t.localTag, rp.pubKey, s.tag, frame)
+			}
 			dst = rp.endpoint
 		}
 	}

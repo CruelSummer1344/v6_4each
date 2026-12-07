@@ -307,7 +307,7 @@ func TestSealIntoAndOpenInPlaceWireCompat(t *testing.T) {
 		t.Fatalf("unexpected decrypted frame: %x", plain)
 	}
 
-	// SealRelayInto round-trip compatibility
+	// SealRelayInto round-trip compatibility (legacy 0x05)
 	tagRelay := TagFromPubKey(pubB)
 	var relayBuf [4096]byte
 	inner := SealFrame(cA, msgKeepalive, tagA, pubB, []byte("ping"))
@@ -319,6 +319,18 @@ func TestSealIntoAndOpenInPlaceWireCompat(t *testing.T) {
 	plain2, err := cB.OpenInPlace(seq2, aad2, ct2)
 	if err != nil || plain2[0] != msgRelayEnvelope || !bytes.Equal(plain2[1:9], tagRelay[:]) || !bytes.Equal(plain2[9:], inner) {
 		t.Fatalf("unexpected relay envelope output: err=%v plain=%x", err, plain2)
+	}
+
+	// SealRoutedRelayInto round-trip compatibility (multi-hop 0x0E)
+	var routedBuf [4096]byte
+	routed := SealRoutedRelayInto(routedBuf[:0], cA, tagA, pubB, 3, tagRelay, inner)
+	_, seq3, aad3, ct3, err := UnmaskHeader(routed, pubB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain3, err := cB.OpenInPlace(seq3, aad3, ct3)
+	if err != nil || plain3[0] != msgRoutedRelay || plain3[1] != 3 || !bytes.Equal(plain3[2:10], tagRelay[:]) || !bytes.Equal(plain3[10:], inner) {
+		t.Fatalf("unexpected routed relay output: err=%v plain=%x", err, plain3)
 	}
 }
 
@@ -332,17 +344,20 @@ func TestSelfHealingRoutingAndBestRelaySelection(t *testing.T) {
 	now := time.Now()
 
 	tr.mu.Lock()
+	tr.localDesc.PeerID = "self"
 	tr.peersByID["slow"] = &peerSession{
-		desc:  core.PeerDescriptor{PeerID: "slow", InboundOpen: true},
-		pubKey: pubSlow,
-		rttMs: 145.0,
+		desc:      core.PeerDescriptor{PeerID: "slow", InboundOpen: true},
+		pubKey:    pubSlow,
+		routeMode: core.RouteDirect,
+		rttMs:     145.0,
 	}
 	tr.peersByID["slow"].lastSeenNs.Store(now.UnixNano())
 
 	tr.peersByID["fast"] = &peerSession{
-		desc:  core.PeerDescriptor{PeerID: "fast", InboundOpen: true},
-		pubKey: pubFast,
-		rttMs: 18.5,
+		desc:      core.PeerDescriptor{PeerID: "fast", InboundOpen: true},
+		pubKey:    pubFast,
+		routeMode: core.RouteDirect,
+		rttMs:     18.5,
 	}
 	tr.peersByID["fast"].lastSeenNs.Store(now.UnixNano())
 
@@ -354,13 +369,17 @@ func TestSelfHealingRoutingAndBestRelaySelection(t *testing.T) {
 	tr.peersByID["target"].lastSeenNs.Store(now.Add(-peerLostThresh - time.Second).UnixNano())
 	tr.mu.Unlock()
 
+	tr.router.IngestLSA(LinkStateAdv{From: "slow", Seq: 1, Links: []LinkMetric{{PeerID: "target", RTTMs: 40}}}, now)
+	tr.router.IngestLSA(LinkStateAdv{From: "fast", Seq: 1, Links: []LinkMetric{{PeerID: "target", RTTMs: 20}}}, now)
+
 	tr.tickMaintenance(now)
 
 	tr.mu.RLock()
 	gotMode := tr.peersByID["target"].routeMode
 	gotRelay := tr.peersByID["target"].relayViaID
+	gotHops := tr.peersByID["target"].relayHops
 	tr.mu.RUnlock()
-	if gotMode != core.RouteRelayed || gotRelay != "fast" {
-		t.Fatalf("expected stale RouteDirect to heal onto lowest-RTT relay 'fast', got mode=%s relay=%s", gotMode, gotRelay)
+	if gotMode != core.RouteRelayed || gotRelay != "fast" || gotHops != 1 {
+		t.Fatalf("expected stale RouteDirect to heal onto lowest-cost relay 'fast' (1 hop), got mode=%s relay=%s hops=%d", gotMode, gotRelay, gotHops)
 	}
 }

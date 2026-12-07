@@ -172,6 +172,51 @@ func (e *Engine) MatrixSnapshot() []MatrixReport {
 	return e.deps.Transport.MatrixSnapshot()
 }
 
+// Topology returns the current decentralized mesh topology snapshot (nodes and LSDB edges).
+func (e *Engine) Topology() TopologySnapshot {
+	if e.deps.Transport == nil {
+		return TopologySnapshot{At: time.Now()}
+	}
+	return e.deps.Transport.Topology()
+}
+
+// UpdateRoutingConfig updates decentralized mesh relay & congestion-bypass settings at runtime.
+func (e *Engine) UpdateRoutingConfig(_ context.Context, cfg ResolvedRoutingConfig) ResolvedRoutingConfig {
+	if cfg.MaxRelayHops < 1 {
+		cfg.MaxRelayHops = 1
+	}
+	if cfg.MaxRelayHops > 3 {
+		cfg.MaxRelayHops = 3
+	}
+	if cfg.RelayRateLimitKbps < 0 {
+		cfg.RelayRateLimitKbps = 0
+	}
+	allow := cfg.AllowRelay
+	bypass := cfg.AutoBypassDegraded
+	limit := cfg.RelayRateLimitKbps
+
+	e.mu.Lock()
+	e.cfg.AllowRelay = &allow
+	e.cfg.AutoBypassDegraded = &bypass
+	e.cfg.MaxRelayHops = cfg.MaxRelayHops
+	e.cfg.RelayRateLimitKbps = &limit
+	resolved := ResolveRoutingConfig(e.cfg)
+	e.mu.Unlock()
+
+	if e.deps.Transport != nil {
+		e.deps.Transport.UpdateRoutingConfig(resolved)
+	}
+	e.persistState()
+	e.log.Info("updated mesh routing config",
+		"allow_relay", resolved.AllowRelay,
+		"auto_bypass_degraded", resolved.AutoBypassDegraded,
+		"max_relay_hops", resolved.MaxRelayHops,
+		"relay_rate_limit_kbps", resolved.RelayRateLimitKbps,
+	)
+	e.deps.Bus.Publish(Event{Topic: TopicStatusChanged, Payload: e.Status()})
+	return resolved
+}
+
 // VnicEchoTest sends magic ICMPv4 echo probes over SendUnicast to verify virtual-IP routing.
 func (e *Engine) VnicEchoTest(ctx context.Context, peerID string, attempts int) (PathTestResult, error) {
 	if e.deps.Transport == nil {

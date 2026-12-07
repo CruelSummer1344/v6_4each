@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"testing"
 
+	"golang.org/x/sys/windows"
+
 	"v6_4each/internal/obs"
 )
 
@@ -27,4 +29,55 @@ func TestWindowsProbeReadOnly(t *testing.T) {
 		t.Fatal("expected AAAA from 2400:3200::1")
 	}
 	t.Logf("stun.cloudflare.com AAAA via 2400:3200::1: %v", addrs)
+}
+
+func TestWindowsProbeFiltersVirtualAndDeprecatedV6(t *testing.T) {
+	cands := []v6Candidate{
+		{
+			alias: "Clash", desc: "Clash Tunnel",
+			addr: netip.MustParseAddr("240e:1:2:3::1"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 86400,
+		},
+		{
+			alias: "Tailscale", desc: "Tailscale Tunnel",
+			addr: netip.MustParseAddr("240e:1:2:3::2"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 86400,
+		},
+		{
+			alias: "vEthernet (WSL)", desc: "Hyper-V Virtual Ethernet Adapter",
+			addr: netip.MustParseAddr("240e:1:2:3::3"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 86400,
+		},
+		{
+			alias: "WLAN", desc: "Intel Wi-Fi 6E AX211",
+			addr: netip.MustParseAddr("240e:46d:5b10:3d21::1000"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 0,
+		},
+		{
+			alias: "WLAN", desc: "Intel Wi-Fi 6E AX211",
+			addr: netip.MustParseAddr("240e:46d:5b10:3d21::2000"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStateTentative, preferredLifetime: 3600,
+		},
+		{
+			alias: "WLAN", desc: "Intel Wi-Fi 6E AX211",
+			addr: netip.MustParseAddr("240e:46d:5b10:3d21::3000"), suffixOrigin: windows.IpSuffixOriginRandom, dadState: windows.IpDadStatePreferred, preferredLifetime: 7200,
+		},
+		{
+			alias: "WLAN", desc: "Intel Wi-Fi 6E AX211",
+			addr: netip.MustParseAddr("240e:46d:5b10:3d21::4000"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 1800,
+		},
+		{
+			alias: "WLAN", desc: "Intel Wi-Fi 6E AX211",
+			addr: netip.MustParseAddr("240e:46d:5b10:3d21::5000"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 86400,
+		},
+	}
+
+	got := filterAndSortV6Candidates(cands)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 valid physical preferred addresses (2 stable + 1 temp), got %d: %+v", len(got), got)
+	}
+	if got[0].Address.String() != "240e:46d:5b10:3d21::5000" || !got[0].IsStable {
+		t.Fatalf("expected highest PreferredLifetime stable address first, got %+v", got[0])
+	}
+	if got[1].Address.String() != "240e:46d:5b10:3d21::4000" || !got[1].IsStable {
+		t.Fatalf("expected second stable address next, got %+v", got[1])
+	}
+	if got[2].Address.String() != "240e:46d:5b10:3d21::3000" || got[2].IsStable {
+		t.Fatalf("expected temporary Random address last, got %+v", got[2])
+	}
 }

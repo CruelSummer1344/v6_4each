@@ -75,6 +75,19 @@ func (w *WinTunNIC) Open(_ context.Context, alias string, localPrefix netip.Pref
 	adapter, err := wintun.CreateAdapter(alias, "v6_4Each", nil)
 	if err != nil {
 		msg := err.Error()
+		isAccess := errors.Is(err, windows.ERROR_ACCESS_DENIED) || strings.Contains(msg, "Access is denied")
+		isMissing := errors.Is(err, windows.ERROR_MOD_NOT_FOUND) || errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || strings.Contains(msg, "could not be found")
+		if !isAccess && !isMissing {
+			// Recover from orphaned WinTun adapter left over by an unclean previous shutdown.
+			if old, openErr := wintun.OpenAdapter(alias); openErr == nil && old != nil {
+				w.log.Warn("closing orphaned WinTun adapter before recreate", "alias", alias)
+				_ = old.Close()
+				adapter, err = wintun.CreateAdapter(alias, "v6_4Each", nil)
+			}
+		}
+	}
+	if err != nil {
+		msg := err.Error()
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) || strings.Contains(msg, "Access is denied") {
 			return fmt.Errorf("创建 WinTun 虚拟网卡被拒绝：请右键「以管理员身份运行」v6lan.exe；如果只是测试手机/PC 连通性，请点击界面「启用演练模式 (Dry-Run)」(%w)", err)
 		}
@@ -131,20 +144,20 @@ func (w *WinTunNIC) Open(_ context.Context, alias string, localPrefix netip.Pref
 func (w *WinTunNIC) ReadPacket(buf []byte) (int, error) {
 	for {
 		w.mu.RLock()
-		closed := w.closed
-		sess := w.session
+		if w.closed || w.adapter == nil {
+			w.mu.RUnlock()
+			return 0, errors.New("wintun closed")
+		}
+		pkt, err := w.session.ReceivePacket()
+		if err == nil {
+			n := copy(buf, pkt)
+			w.session.ReleaseReceivePacket(pkt)
+			w.mu.RUnlock()
+			return n, nil
+		}
 		evt := w.waitEvt
 		w.mu.RUnlock()
 
-		if closed {
-			return 0, errors.New("wintun closed")
-		}
-		pkt, err := sess.ReceivePacket()
-		if err == nil {
-			n := copy(buf, pkt)
-			sess.ReleaseReceivePacket(pkt)
-			return n, nil
-		}
 		if errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
 			_, _ = windows.WaitForSingleObject(evt, 50)
 			continue
@@ -154,21 +167,20 @@ func (w *WinTunNIC) ReadPacket(buf []byte) (int, error) {
 }
 
 // WritePacket injects one IPv4 packet into the Windows IP stack via WinTun.
+// Holds RLock across AllocateSendPacket -> copy -> SendPacket so Close() cannot call sess.End() mid-write.
 func (w *WinTunNIC) WritePacket(pkt []byte) error {
 	w.mu.RLock()
-	closed := w.closed
-	sess := w.session
-	w.mu.RUnlock()
+	defer w.mu.RUnlock()
 
-	if closed {
+	if w.closed || w.adapter == nil {
 		return errors.New("wintun closed")
 	}
-	dst, err := sess.AllocateSendPacket(len(pkt))
+	dst, err := w.session.AllocateSendPacket(len(pkt))
 	if err != nil {
 		return err
 	}
 	copy(dst, pkt)
-	sess.SendPacket(dst)
+	w.session.SendPacket(dst)
 	return nil
 }
 

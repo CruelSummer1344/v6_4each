@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -173,19 +174,112 @@ func (p *WindowsProbe) ResolveAAAA(ctx context.Context, host string, bypassDNS n
 	return addrs, nil
 }
 
+type v6Candidate struct {
+	alias             string
+	desc              string
+	ifIndex           int
+	addr              netip.Addr
+	suffixOrigin      int32
+	dadState          int32
+	preferredLifetime uint32
+}
+
+var excludedV6AdapterTokens = []string{
+	"loopback", "v6lan", "clash", "mihomo", "sing", "v2ray", "nekobox",
+	"wireguard", "tailscale", "zerotier", "openvpn", "uu", "leigod",
+	"xunyou", "wintun", "teredo", "isatap", "hyper-v", "wsl", "vmware", "virtualbox",
+}
+
+func isExcludedV6Adapter(alias, desc string) bool {
+	lower := strings.ToLower(alias + " " + desc)
+	for _, tok := range excludedV6AdapterTokens {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterAndSortV6Candidates(cands []v6Candidate) []core.V6AddressInfo {
+	type scored struct {
+		info              core.V6AddressInfo
+		preferredLifetime uint32
+	}
+	var kept []scored
+	for _, c := range cands {
+		if isExcludedV6Adapter(c.alias, c.desc) {
+			continue
+		}
+		if !c.addr.IsValid() || !c.addr.Is6() {
+			continue
+		}
+		addr := c.addr.Unmap()
+		if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+			continue
+		}
+		if c.dadState != windows.IpDadStatePreferred || c.preferredLifetime == 0 {
+			continue
+		}
+		isStable := c.suffixOrigin != windows.IpSuffixOriginRandom
+		kept = append(kept, scored{
+			info: core.V6AddressInfo{
+				InterfaceAlias: c.alias,
+				InterfaceIndex: c.ifIndex,
+				Address:        addr,
+				IsStable:       isStable,
+				SuffixOrigin:   suffixOriginName(c.suffixOrigin),
+				CarrierHint:    detectCarrier(addr.String()),
+			},
+			preferredLifetime: c.preferredLifetime,
+		})
+	}
+	sort.Slice(kept, func(i, j int) bool {
+		if kept[i].info.IsStable != kept[j].info.IsStable {
+			return kept[i].info.IsStable
+		}
+		if kept[i].preferredLifetime != kept[j].preferredLifetime {
+			return kept[i].preferredLifetime > kept[j].preferredLifetime
+		}
+		return kept[i].info.Address.String() < kept[j].info.Address.String()
+	})
+	out := make([]core.V6AddressInfo, len(kept))
+	for i := range kept {
+		out[i] = kept[i].info
+	}
+	return out
+}
+
+// LocalStableV6 returns the highest-priority preferred global stable IPv6 address using
+// purely local Win32 adapter queries (zero DNS or STUN outbound network traffic).
+func (p *WindowsProbe) LocalStableV6() (netip.Addr, error) {
+	list, err := p.enumerateGlobalV6()
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, a := range list {
+		if a.IsStable && a.Address.IsValid() {
+			return a.Address, nil
+		}
+	}
+	if len(list) > 0 && list[0].Address.IsValid() {
+		return list[0].Address, nil
+	}
+	return netip.Addr{}, fmt.Errorf("no preferred global IPv6 address found")
+}
+
 func (p *WindowsProbe) enumerateGlobalV6() ([]core.V6AddressInfo, error) {
 	adapters, err := winipcfg.GetAdaptersAddresses(windows.AF_INET6, winipcfg.GAAFlagIncludePrefix)
 	if err != nil {
 		return nil, err
 	}
-	var out []core.V6AddressInfo
+	var cands []v6Candidate
 	for _, a := range adapters {
 		if a.OperStatus != winipcfg.IfOperStatusUp {
 			continue
 		}
 		alias := a.FriendlyName()
-		lower := strings.ToLower(alias + " " + a.Description())
-		if strings.Contains(lower, "loopback") || strings.Contains(lower, "v6lan") || strings.Contains(lower, "clash") {
+		desc := a.Description()
+		if isExcludedV6Adapter(alias, desc) {
 			continue
 		}
 		for u := a.FirstUnicastAddress; u != nil; u = u.Next {
@@ -197,22 +291,18 @@ func (p *WindowsProbe) enumerateGlobalV6() ([]core.V6AddressInfo, error) {
 			if !ok || !addr.Is6() {
 				continue
 			}
-			addr = addr.Unmap()
-			if !addr.IsGlobalUnicast() || addr.IsPrivate() {
-				continue
-			}
-			isStable := u.SuffixOrigin != windows.IpSuffixOriginRandom
-			out = append(out, core.V6AddressInfo{
-				InterfaceAlias: alias,
-				InterfaceIndex: int(a.IPv6IfIndex),
-				Address:        addr,
-				IsStable:       isStable,
-				SuffixOrigin:   suffixOriginName(u.SuffixOrigin),
-				CarrierHint:    detectCarrier(addr.String()),
+			cands = append(cands, v6Candidate{
+				alias:             alias,
+				desc:              desc,
+				ifIndex:           int(a.IPv6IfIndex),
+				addr:              addr.Unmap(),
+				suffixOrigin:      u.SuffixOrigin,
+				dadState:          u.DadState,
+				preferredLifetime: u.PreferredLifetime,
 			})
 		}
 	}
-	return out, nil
+	return filterAndSortV6Candidates(cands), nil
 }
 
 func (p *WindowsProbe) probeDomesticDNS(stableV6 netip.Addr, port uint16) (float64, bool) {

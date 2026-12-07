@@ -1,2102 +1,1559 @@
-const DEFAULT_CONFIG = {
-  localName: "Host",
-  role: "host",
-  localVip: "10.66.0.1",
-  customVip: false,
-  listenPort: 0,
-  gameId: "war3_124e",
-  bridgeMode: "auto",
-  mtuMode: "auto",
-  dryRun: false,
-  genericAllPorts: true,
-  genericPortsSpec: "6112, 7777, 2302-2400",
-};
-
-const GAME_MONOGRAMS = {
-  war3_124e: "W3",
-  cs16_p47: "CS",
-  ron_tp: "RoN",
-  open_world: "OW",
-  generic_lan: "ALL",
-};
-
-const GAME_SHORT_NAMES = {
-  war3_124e: "魔兽争霸 3",
-  cs16_p47: "CS 1.6 (p47)",
-  ron_tp: "国家的崛起",
-  open_world: "开放世界 / 专服",
-  generic_lan: "通用局域网",
-};
-
-const ROUTE_META = {
-  direct: { label: "直连 P2P", cls: "badge-ok" },
-  punched: { label: "SPI 打洞直连", cls: "badge-accent" },
-  relayed: { label: "同房中继", cls: "badge-warn" },
-  unreachable: { label: "已熔断休眠", cls: "badge-danger" },
-  unknown: { label: "握手中", cls: "badge-neutral" },
-};
-
-const VIEW_TITLES = {
-  lobby: "联机大厅",
-  lab: "前置体检与连通测试",
-  games: "游戏与通用规则库",
-  network: "网络与冲突诊断",
-  logs: "实时运行日志",
-};
-
-const state = {
-  activeView: "lobby",
-  config: loadConfig(),
-  status: null,
-  counters: {},
-  testServer: null,
-  games: [],
-  logs: [],
-  peerPings: {},
-  preflight: null,
-  levelFilter: "ALL",
-  search: "",
-  busyEngine: false,
-  busyTestSrv: false,
-  drawerOpen: false,
-  syncedInitialRoom: false,
-  lastSampleAt: 0,
-  lastTxBytes: 0,
-  lastRxBytes: 0,
-  txHistory: new Array(30).fill(0),
-  rxHistory: new Array(30).fill(0),
-  es: null,
-};
-
-const $ = (id) => document.getElementById(id);
-
-function loadConfig() {
-  try {
-    const raw = localStorage.getItem("v6_4each_cfg");
-    if (!raw) return { ...DEFAULT_CONFIG };
-    return { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
-  } catch {
-    return { ...DEFAULT_CONFIG };
-  }
-}
-
-function saveConfig() {
-  try {
-    localStorage.setItem("v6_4each_cfg", JSON.stringify(state.config));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function showToast(msg, isError = false) {
-  const el = $("toast");
-  el.textContent = msg;
-  el.classList.toggle("is-error", !!isError);
-  el.classList.remove("hidden");
-  clearTimeout(showToast._timer);
-  const ttl = isError ? (String(msg).length > 48 ? 8500 : 4800) : 2600;
-  showToast._timer = setTimeout(() => el.classList.add("hidden"), ttl);
-}
-
-async function copyText(text, successMsg) {
-  if (!text) return false;
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-    } else {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-    }
-    if (successMsg) showToast(successMsg);
-    return true;
-  } catch (err) {
-    showToast("复制失败: " + err.message, true);
-    return false;
-  }
-}
-
-async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...opts,
-  });
-  let data = {};
-  try {
-    data = await res.json();
-  } catch {
-    // ignore non-json
-  }
-  if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
-  }
-  return data;
-}
-
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"]/g, (c) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-  }[c]));
-}
-
-function formatBytes(n) {
-  const v = Number(n) || 0;
-  if (v < 1024) return `${v} B`;
-  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
-  if (v < 1024 * 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(v / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-function formatRate(bps) {
-  return `${formatBytes(Math.round(bps))}/s`;
-}
-
-function formatDuration(startedAt) {
-  if (!startedAt) return "00:00:00";
-  const t = new Date(startedAt).getTime();
-  if (!Number.isFinite(t) || new Date(startedAt).getUTCFullYear() < 2000) return "00:00:00";
-  const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
-  const h = String(Math.floor(sec / 3600)).padStart(2, "0");
-  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
-  const s = String(sec % 60).padStart(2, "0");
-  return `${h}:${m}:${s}`;
-}
-
-function formatRelativeTime(iso) {
-  if (!iso) return "尚未通信";
-  const d = new Date(iso);
-  if (d.getUTCFullYear() < 2000) return "尚未通信";
-  const sec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-  if (sec < 3) return "刚刚";
-  if (sec < 60) return `${sec} 秒前`;
-  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
-  return `${Math.floor(sec / 3600)} 小时前`;
-}
-
-function formatPortRanges(g) {
-  if (g.broadcast_all_ports) return "全端口 (去噪)";
-  const ranges = g.discovery_ports || [];
-  if (!ranges.length) return "全端口";
-  return ranges
-    .map((r) => (r.start === r.end ? `${r.start}/${r.proto}` : `${r.start}-${r.end}/${r.proto}`))
-    .join(", ");
-}
-
-function applyAppearance(theme, accent) {
-  const html = document.documentElement;
-  if (theme) {
-    html.dataset.theme = theme;
-    localStorage.setItem("v6_4each_theme", theme);
-    $("iconSun").classList.toggle("hidden", theme !== "dark");
-    $("iconMoon").classList.toggle("hidden", theme === "dark");
-    document.querySelectorAll("#themeModeGroup [data-theme-choice]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.themeChoice === theme);
-    });
-  }
-  if (accent) {
-    html.dataset.accent = accent;
-    localStorage.setItem("v6_4each_accent", accent);
-    document.querySelectorAll("#accentGroup .swatch").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.accent === accent);
-    });
-  }
-}
-
-function initAppearance() {
-  const savedTheme = localStorage.getItem("v6_4each_theme") || "light";
-  const savedAccent = localStorage.getItem("v6_4each_accent") || "cobalt";
-  applyAppearance(savedTheme, savedAccent);
-}
-
-function switchView(view) {
-  state.activeView = view;
-  document.querySelectorAll(".nav-item").forEach((b) => {
-    b.classList.toggle("active", b.dataset.view === view);
-  });
-  document.querySelectorAll(".view-pane").forEach((p) => {
-    p.classList.toggle("active", p.id === `view-${view}`);
-  });
-  $("viewTitle").textContent = VIEW_TITLES[view] || view;
-}
-
-function applyRoleChoice(role) {
-  const running = !!(state.status && state.status.running);
-  if (running) {
-    showToast("引擎运行中不可切换房主/队友身份，请先停止联机", true);
-    return;
-  }
-  state.config.role = role;
-  if (!state.config.customVip) {
-    state.config.localVip = role === "host" ? "10.66.0.1" : "10.66.0.2";
-  }
-  if (state.config.localName === "Host" && role === "peer") {
-    state.config.localName = "Player";
-  } else if (state.config.localName === "Player" && role === "host") {
-    state.config.localName = "Host";
-  }
-  saveConfig();
-  syncConfigInputs();
-}
-
-function resolvedStandbyMTU(c) {
-  if (c.mtuMode === "1170") return 1170;
-  if (c.mtuMode === "1500") return 1500;
-  const g = (state.games || []).find((x) => x.id === c.gameId);
-  if (g && g.requires_mtu_1500) return 1500;
-  if (g && g.virtual_mtu >= 576) return g.virtual_mtu;
-  return 1500;
-}
-
-function syncConfigInputs(forceDrawer = false) {
-  const c = state.config;
-  const running = !!(state.status && state.status.running);
-  const liveDryRun = running ? !!(state.status?.nic?.mocked ?? state.status?.room?.dry_run) : !!c.dryRun;
-
-  document.querySelectorAll(".role-tab").forEach((t) => {
-    const active = t.dataset.role === c.role;
-    t.classList.toggle("active", active);
-    t.setAttribute("aria-selected", active ? "true" : "false");
-  });
-  $("inpQuickName").value = c.localName;
-  $("lblQuickVIP").textContent = c.localVip;
-  $("txtBridgeState").textContent = running && state.status?.active_bridge ? state.status.active_bridge : c.bridgeMode;
-  $("badgeDryRun").classList.toggle("hidden", !liveDryRun);
-
-  if (forceDrawer || !state.drawerOpen) {
-    $("cfgLocalName").value = c.localName;
-    $("cfgRole").value = c.role;
-    $("cfgLocalVIP").value = c.localVip;
-    $("cfgPort").value = String(c.listenPort || 0);
-    $("cfgBridge").value = c.bridgeMode;
-    if ($("cfgMTUMode")) $("cfgMTUMode").value = c.mtuMode || "auto";
-    $("cfgDryRun").checked = !!c.dryRun;
-  }
-
-  if (!running) {
-    const mtu = resolvedStandbyMTU(c);
-    $("sidebarMeta").textContent = `${c.localVip}/16 · ${c.dryRun ? "演练模式" : `MTU ${mtu}`}`;
-    $("engineBtnSub").textContent = c.dryRun
-      ? "演练模式 (内存模拟网卡，无需 WinTun)"
-      : `虚拟 IP ${c.localVip} · MTU ${mtu} · 桥接 ${c.bridgeMode}`;
-  }
-}
-
-function openDrawer() {
-  state.drawerOpen = true;
-  syncConfigInputs(true);
-  const running = !!(state.status && state.status.running);
-  $("settingsStateHint").textContent = running
-    ? "引擎当前正在运行：切换演练模式将自动重启生效，其余网络参数将在下次启动后生效"
-    : "修改的网络参数将在点击启动联机时生效";
-  $("drawerBackdrop").classList.remove("hidden");
-  $("settingsDrawer").classList.remove("hidden");
-}
-
-function closeDrawer() {
-  state.drawerOpen = false;
-  $("drawerBackdrop").classList.add("hidden");
-  $("settingsDrawer").classList.add("hidden");
-}
-
-function updateRateHistory(peers, counters) {
-  let peerTx = 0;
-  let peerRx = 0;
-  for (const p of peers) {
-    const t = p.telemetry || {};
-    peerTx += Number(t.tx_bytes) || 0;
-    peerRx += Number(t.rx_bytes) || 0;
-  }
-  const totalTx = Math.max(peerTx, Number(counters.bytes_tx) || 0);
-  const totalRx = Math.max(peerRx, Number(counters.bytes_rx) || 0);
-  const now = performance.now();
-
-  if (state.lastSampleAt > 0) {
-    const dt = (now - state.lastSampleAt) / 1000;
-    if (dt >= 0.4) {
-      const txRate = Math.max(0, (totalTx - state.lastTxBytes) / dt);
-      const rxRate = Math.max(0, (totalRx - state.lastRxBytes) / dt);
-      $("rateTx").textContent = formatRate(txRate);
-      $("rateRx").textContent = formatRate(rxRate);
-      state.txHistory.push(txRate);
-      state.rxHistory.push(rxRate);
-      if (state.txHistory.length > 30) state.txHistory.shift();
-      if (state.rxHistory.length > 30) state.rxHistory.shift();
-      renderSparkline();
-      state.lastSampleAt = now;
-      state.lastTxBytes = totalTx;
-      state.lastRxBytes = totalRx;
-    }
-  } else {
-    state.lastSampleAt = now;
-    state.lastTxBytes = totalTx;
-    state.lastRxBytes = totalRx;
-  }
-}
-
-function renderSparkline() {
-  const maxVal = Math.max(1024, ...state.txHistory, ...state.rxHistory);
-  const w = 72;
-  const h = 18;
-  const toPoints = (arr) =>
-    arr
-      .map((v, i) => {
-        const x = (i / Math.max(1, arr.length - 1)) * w;
-        const y = h - (v / maxVal) * (h - 3) + 1;
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-  $("sparkTx").setAttribute("points", toPoints(state.txHistory));
-  $("sparkRx").setAttribute("points", toPoints(state.rxHistory));
-}
-
-function renderStatus(payload) {
-  const st = payload.status || payload;
-  const tap = payload.counters || {};
-  if (payload.test_server) {
-    state.testServer = payload.test_server;
-  }
-  state.status = st;
-  state.counters = tap;
-
-  const running = !!st.running;
-  const probe = st.self_probe || {};
-  const conflicts = probe.conflicts || {};
-  const peers = st.peers || [];
-
-  if (running && st.room && !state.syncedInitialRoom) {
-    state.syncedInitialRoom = true;
-    const hasSaved = !!localStorage.getItem("v6_4each_cfg");
-    if (!hasSaved) {
-      if (st.room.local_name) state.config.localName = st.room.local_name;
-      if (st.room.role) state.config.role = st.room.role;
-      if (st.room.local_vip) state.config.localVip = st.room.local_vip;
-      if (st.room.active_game_id) state.config.gameId = st.room.active_game_id;
-      if (st.room.bridge_mode) state.config.bridgeMode = st.room.bridge_mode;
-      if (st.room.mtu_mode) state.config.mtuMode = st.room.mtu_mode;
-      state.config.dryRun = !!(st.nic?.mocked ?? st.room.dry_run);
-    }
-  }
-  syncConfigInputs();
-
-  const effectiveDryRun = running ? !!(st.nic?.mocked ?? st.room?.dry_run) : !!state.config.dryRun;
-
-  // Sidebar Daemon Status
-  $("sidebarLed").classList.toggle("online", running);
-  $("sidebarStateText").textContent = running ? "运行中" : "待机";
-  $("sidebarTimer").textContent = running ? formatDuration(st.started_at) : "00:00:00";
-
-  const activeVip = (running && st.room && st.room.local_vip) || state.config.localVip;
-  const mtu = (running && st.nic && st.nic.mtu) || resolvedStandbyMTU(state.config);
-  const nicModeLabel = running ? (effectiveDryRun ? "演练模式" : `MTU ${mtu}`) : (state.config.dryRun ? "演练模式" : `MTU ${mtu}`);
-  $("sidebarMeta").textContent = `${activeVip}/16 · ${nicModeLabel}`;
-
-  // Toolbar Environment Badges
-  const adminBadge = $("badgeAdmin");
-  if (probe.is_admin) {
-    adminBadge.textContent = "管理员就绪";
-    adminBadge.className = "badge badge-ok";
-  } else {
-    adminBadge.textContent = "普通权限";
-    adminBadge.className = "badge badge-warn";
-  }
-
-  const fw = st.firewall || {};
-  const fwOn = !!(probe.firewall_enabled || fw.private_enabled || fw.public_enabled);
-  const fwBadge = $("badgeFirewall");
-  fwBadge.textContent = fwOn ? "防火墙已保护" : "防火墙未启用";
-  fwBadge.className = "badge " + (fwOn ? "badge-ok" : "badge-neutral");
-
-  $("badgeDryRun").classList.toggle("hidden", !effectiveDryRun);
-
-  // Notices
-  const hasConflict = !!conflicts.has_tun_conflict;
-  const resolvedInFlight = running && st.active_bridge === "sendto_redirect";
-  $("navConflictDot").classList.toggle("hidden", !hasConflict);
-  if (hasConflict && state.config.bridgeMode !== "sendto_redirect" && !resolvedInFlight) {
-    const proxy = conflicts.proxy_name || "低跃点虚拟网卡";
-    $("conflictSummary").textContent = `「${proxy}」优先接管默认路由，局域网广播可能被拦截，建议切为 sendto_redirect。`;
-    $("conflictNotice").title = (conflicts.recommendations || []).join(" ");
-    $("conflictNotice").classList.remove("hidden");
-  } else {
-    $("conflictNotice").classList.add("hidden");
-  }
-  $("nonAdminNotice").classList.toggle("hidden", !!(probe.is_admin || effectiveDryRun || running));
-  if ($("dryRunNotice")) {
-    $("dryRunNotice").classList.toggle("hidden", !effectiveDryRun);
-  }
-
-  // Probe summary chips in Lobby
-  const v6Chip = $("chipV6State");
-  if (probe.has_global_v6 && probe.stable_v6) {
-    v6Chip.className = "probe-chip ok";
-    $("txtV6State").textContent = `${probe.carrier_hint || "IPv6"} 公网就绪`;
-  } else {
-    v6Chip.className = "probe-chip danger";
-    $("txtV6State").textContent = "无全局 IPv6";
-  }
-
-  const stunChip = $("chipStunState");
-  if (probe.port_preserved) {
-    stunChip.className = "probe-chip ok";
-    $("txtStunState").textContent = "STUN 保真 ✓";
-  } else if (probe.outbound_ok) {
-    stunChip.className = "probe-chip warn";
-    $("txtStunState").textContent = "NAT 端口改写";
-  } else {
-    stunChip.className = "probe-chip";
-    $("txtStunState").textContent = "STUN 未通";
-  }
-
-  $("txtBridgeState").textContent = (running && st.active_bridge) || state.config.bridgeMode;
-
-  // Auto check loopback suggestion if no global IPv6
-  if (!probe.has_global_v6 && !$("chkTestSrvLoopback").dataset.touched) {
-    $("chkTestSrvLoopback").checked = true;
-  }
-
-  // Master Action Switch
-  const btnEngine = $("btnToggleEngine");
-  if (!state.busyEngine) {
-    btnEngine.disabled = false;
-    btnEngine.classList.toggle("running", running);
-    if (running) {
-      $("engineBtnIcon").innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
-      $("engineBtnText").textContent = "联机运行中 · 点击停止";
-      const listenPort = (st.room && st.room.listen_port) || 0;
-      $("engineBtnSub").textContent = `${activeVip}/16 · UDP :${listenPort} · 桥接 ${st.active_bridge || state.config.bridgeMode}`;
-    } else {
-      $("engineBtnIcon").innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
-      $("engineBtnText").textContent = "启动纯 IPv6 联机";
-      const previewMTU = resolvedStandbyMTU(state.config);
-      $("engineBtnSub").textContent = state.config.dryRun
-        ? "演练模式 (内存模拟网卡，无需 WinTun)"
-        : `虚拟 IP ${state.config.localVip} · MTU ${previewMTU} · 桥接 ${state.config.bridgeMode}`;
-    }
-  }
-
-  // Share Join Code Card
-  const activeCode = running ? (st.local_join_code || "") : "";
-  $("txtJoinCode").value = activeCode;
-  $("btnCopyCode").disabled = !activeCode;
-  const epEl = $("localEndpointText");
-  if (running && st.room && st.room.listen_port) {
-    const epText = `监听 [${probe.stable_v6 || "::1"}]:${st.room.listen_port}`;
-    epEl.textContent = epText;
-    epEl.title = epText;
-  } else {
-    epEl.textContent = "等待引擎启动分配随机高位端口";
-    epEl.title = "";
-  }
-  $("lblCarrierHint").textContent = probe.carrier_hint
-    ? `${probe.carrier_hint}${probe.outbound_ok ? ` · 出站 ${probe.outbound_rtt_ms.toFixed(1)}ms` : ""}`
-    : "--";
-
-  // Telemetry & Squad Header
-  $("navPeerCount").textContent = String(peers.length);
-  $("lblSquadCount").textContent = `${peers.length} / 12`;
-  $("btnPingAllLobby").disabled = !running || peers.length === 0;
-  $("btnLabPingAll").disabled = !running || peers.length === 0;
-  $("btnAutoVIP").disabled = !running || st.room?.role !== "host";
-  $("btnRunMatrix").disabled = !running || peers.length === 0;
-  $("btnPathTestAll").disabled = !running || peers.length === 0;
-  $("lblCapOut").textContent = String(tap.captured_out || 0);
-  $("lblInjIn").textContent = String(tap.injected_in || 0);
-  updateRateHistory(peers, tap);
-
-  if (state.testServer) {
-    renderTestServer(state.testServer);
-  }
-  renderLobbyGames();
-  renderGamesCatalog();
-  renderPeers(peers, running);
-  renderPeerPingTable(peers);
-  renderMeshMatrix(st);
-  renderPathTests(st);
-  renderVIPSuggest(st);
-  renderGameMismatch(st);
-  renderNetworkDiagnostics(st, tap);
-}
-
-// --- Mesh (3+ player rooms) ---------------------------------------------------------------
-
-function domEl(tag, opts = {}, ...children) {
-  const node = document.createElement(tag);
-  if (opts.className) node.className = opts.className;
-  if (opts.text !== undefined) node.textContent = opts.text;
-  if (opts.title) node.title = opts.title;
-  if (opts.disabled !== undefined) node.disabled = !!opts.disabled;
-  if (opts.attrs) {
-    for (const [k, v] of Object.entries(opts.attrs)) {
-      node.setAttribute(k, String(v));
-    }
-  }
-  if (opts.onClick) node.addEventListener("click", opts.onClick);
-  for (const child of children) {
-    if (child === null || child === undefined || child === false) continue;
-    node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
-  }
-  return node;
-}
-
-function clearNode(node) {
-  node.replaceChildren();
-}
-
-function formatProbeAge(iso, shortSecLimit) {
-  const sec = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
-  return sec < shortSecLimit ? `${sec}s 前` : formatRelativeTime(iso);
-}
-
-function syncMeshButtons(st) {
-  const running = !!(st && st.running);
-  const hasPeers = !!(st && st.peers && st.peers.length > 0);
-  if ($("btnAutoVIP")) $("btnAutoVIP").disabled = !running || st?.room?.role !== "host";
-  if ($("btnRunMatrix")) $("btnRunMatrix").disabled = !running || !hasPeers;
-  if ($("btnPathTestAll")) $("btnPathTestAll").disabled = !running || !hasPeers;
-}
-
-async function withButtonBusy(btn, busyLabel, task) {
-  const prevText = btn ? btn.textContent : "";
-  const prevDisabled = btn ? btn.disabled : false;
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = busyLabel;
-  }
-  try {
-    return await task();
-  } finally {
-    if (btn) {
-      btn.textContent = prevText;
-      btn.disabled = prevDisabled;
-    }
-    syncMeshButtons(state.status);
-  }
-}
-
-function collectMatrixColumns(rows, peers) {
-  const cols = [];
-  const seen = new Set();
-  for (const r of rows) {
-    if (!seen.has(r.from)) {
-      seen.add(r.from);
-      cols.push({ id: r.from, name: r.from_name || r.from, vip: r.from_vip || "" });
-    }
-  }
-  for (const p of peers) {
-    if (!seen.has(p.id)) {
-      seen.add(p.id);
-      cols.push({ id: p.id, name: p.name || p.id, vip: p.vip || "" });
-    }
-  }
-  return cols;
-}
-
-function buildMatrixCell(rowCol, colPeer, report) {
-  if (rowCol.id === colPeer.id) {
-    return domEl("td", { className: "mesh-cell mesh-self", text: "—" });
-  }
-  if (!report) {
-    return domEl("td", { className: "mesh-cell mesh-unknown", title: "该成员尚未上报", text: "?" });
-  }
-  const cell = (report.rows || []).find((x) => x.to === colPeer.id);
-  if (!cell) {
-    return domEl("td", { className: "mesh-cell mesh-unknown", title: "上报中无此目标", text: "?" });
-  }
-  if (cell.reason === "not_in_table") {
-    return domEl("td", {
-      className: "mesh-cell mesh-missing",
-      title: "该成员表中没有对方：多因虚拟 IP 冲突被 PEX 跳过，或暂未完成介绍",
-      text: "未建会话",
-    });
-  }
-  if (cell.ok) {
-    return domEl("td", {
-      className: "mesh-cell mesh-ok",
-      title: `丢包 ${cell.loss_pct.toFixed(0)}% · ${cell.route_mode || ""}`,
-      text: `${cell.rtt_ms.toFixed(0)} ms`,
-    });
-  }
-  return domEl("td", {
-    className: "mesh-cell mesh-bad",
-    title: cell.reason || "探针全丢",
-    text: "不通",
-  });
-}
-
-function renderMeshMatrix(st) {
-  const box = $("meshMatrixBox");
-  if (!box) return;
-  clearNode(box);
-
-  const rows = st.matrix || [];
-  const peers = st.peers || [];
-  if (!rows.length) {
-    box.appendChild(
-      domEl("span", {
-        className: "micro-muted",
-        text: peers.length
-          ? "尚未生成矩阵。点击右上角「全员互通测试」，每个成员会实测自己到所有人的链路并上报（约 5-15 秒）。"
-          : "启动组网并加入至少一位队友后，点击「全员互通测试」生成矩阵。",
-      })
-    );
-    return;
-  }
-
-  const cols = collectMatrixColumns(rows, peers);
-  const rowData = new Map(rows.map((r) => [r.from, r]));
-
-  const headRow = domEl(
-    "tr",
-    {},
-    domEl("th", { text: "发送 ↓ / 接收 →" }),
-    ...cols.map((c) =>
-      domEl(
-        "th",
-        { title: c.id },
-        c.name,
-        domEl("div", { className: "micro-muted mono", text: c.vip })
-      )
-    )
-  );
-
-  const bodyRows = cols.map((rc) => {
-    const report = rowData.get(rc.id);
-    const ageLabel = report ? formatProbeAge(report.at, 60) : "未上报";
-    return domEl(
-      "tr",
-      {},
-      domEl(
-        "td",
-        {},
-        domEl("strong", { text: rc.name }),
-        domEl("div", { className: "micro-muted", text: ageLabel })
-      ),
-      ...cols.map((cc) => buildMatrixCell(rc, cc, report))
-    );
-  });
-
-  box.appendChild(
-    domEl(
-      "table",
-      { className: "clean-table mesh-matrix" },
-      domEl("thead", {}, headRow),
-      domEl("tbody", {}, ...bodyRows)
-    )
-  );
-  box.appendChild(
-    domEl("div", {
-      className: "micro-muted mesh-legend",
-      text: "行 = 发起测速的成员，列 = 被测目标。全部绿格即表示全员两两互通。",
-    })
-  );
-}
-
-function renderPathTests(st) {
-  const tbody = $("pathTestTableBody");
-  if (!tbody) return;
-  clearNode(tbody);
-
-  const tests = st.path_tests || [];
-  const peers = st.peers || [];
-  if (!peers.length) {
-    tbody.appendChild(
-      domEl("tr", {}, domEl("td", { className: "micro-muted", attrs: { colspan: 4 }, text: "尚未加入队友" }))
-    );
-    return;
-  }
-
-  const byId = new Map(tests.map((t) => [t.peer_id, t]));
-  for (const p of peers) {
-    const t = byId.get(p.id);
-    const conflict = !!(p.telemetry && p.telemetry.vip_conflict);
-    const canProbe = !!(st.running && !conflict);
-    const nameCell = domEl(
-      "td",
-      {},
-      domEl("strong", { text: (t && t.peer_name) || p.name || p.id }),
-      domEl("div", { className: "micro-muted mono", text: p.vip || "" })
-    );
-
-    if (!t) {
-      tbody.appendChild(
-        domEl(
-          "tr",
-          {},
-          nameCell,
-          domEl("td", { className: "micro-muted", text: conflict ? "VIP 冲突" : "未验证" }),
-          domEl("td", { className: "mono micro-muted", text: "--" }),
-          domEl(
-            "td",
-            {},
-            domEl("button", {
-              className: "btn btn-secondary btn-sm",
-              disabled: !canProbe,
-              text: "验证通路",
-              onClick: (e) => runPathTest(p.id, e.currentTarget),
-            })
-          )
-        )
-      );
-      continue;
-    }
-
-    tbody.appendChild(
-      domEl(
-        "tr",
-        {},
-        nameCell,
-        domEl(
-          "td",
-          {},
-          domEl("span", {
-            className: `badge ${t.ok ? "badge-ok" : "badge-danger"}`,
-            text: t.ok ? "✓ 通" : "✗ 不通",
-          }),
-          domEl("div", { className: "micro-muted", text: formatProbeAge(t.at, 120) })
-        ),
-        domEl("td", { className: "mono", text: t.ok ? `${t.rtt_ms.toFixed(1)} ms` : "--" }),
-        domEl(
-          "td",
-          { className: "pathtest-verdict" },
-          domEl(
-            "div",
-            { className: "pathtest-verdict-row" },
-            domEl("span", { text: t.verdict }),
-            domEl("button", {
-              className: "btn btn-ghost btn-sm",
-              disabled: !canProbe,
-              text: "重测",
-              onClick: (e) => runPathTest(p.id, e.currentTarget),
-            })
-          )
-        )
-      )
-    );
-  }
-}
-
-function renderVIPSuggest(st) {
-  const notice = $("vipSuggestNotice");
-  const textEl = $("vipSuggestText");
-  if (!notice || !textEl) return;
-
-  const s = st.vip_suggest;
-  notice.classList.toggle("hidden", !s);
-  clearNode(textEl);
-  if (!s) return;
-
-  textEl.append(
-    "房主「",
-    domEl("strong", { text: s.from_name || s.from_peer_id }),
-    "」建议你将本机虚拟 IP 改为 ",
-    domEl("strong", { className: "mono", text: s.suggested_vip }),
-    `（原因：${s.reason || "避免虚拟 IP 冲突"}）。应用后会自动重启组网并自通告，好友无需重新导入你的加入码。`
-  );
-}
-
-function gameTitle(id) {
-  if (!id) return "";
-  const found = (state.games || []).find((g) => g.id === id);
-  if (found && found.name) {
-    return found.name.split(" (")[0];
-  }
-  return id;
-}
-
-function renderGameMismatch(st) {
-  const notice = $("gameMismatchNotice");
-  const textEl = $("gameMismatchText");
-  const btn = $("btnSyncHostGame");
-  if (!notice || !textEl) return;
-
-  const localGame = (st.room && st.room.active_game_id) || state.config.gameId || "generic_lan";
-  const localRole = (st.room && st.room.role) || state.config.role || "host";
-  const peers = (st.peers || []).filter((p) => !(p.telemetry && p.telemetry.vip_conflict) && p.game && p.game !== localGame);
-
-  clearNode(textEl);
-  if (!peers.length) {
-    state.mismatchTargetGame = "";
-    notice.classList.add("hidden");
-    if (btn) btn.classList.add("hidden");
-    return;
-  }
-
-  const hostPeer = peers.find((p) => p.role === "host");
-  const target = hostPeer || peers[0];
-  const targetTitle = gameTitle(target.game);
-  const localTitle = gameTitle(localGame);
-  state.mismatchTargetGame = target.game;
-
-  if (target.role === "host" && localRole !== "host") {
-    textEl.append(
-      "规则不一致：房主「",
-      domEl("strong", { text: target.name || target.id }),
-      "」使用「",
-      domEl("strong", { text: targetTitle }),
-      "」，你当前为「",
-      domEl("strong", { text: localTitle }),
-      "」。规则不同可能导致广播/房间列表不可见，建议与房主保持一致。"
-    );
-    if (btn) {
-      btn.textContent = `一键同步为「${targetTitle}」`;
-      btn.classList.remove("hidden");
-    }
-  } else {
-    textEl.append(
-      "规则不一致：队友「",
-      domEl("strong", { text: target.name || target.id }),
-      "」使用「",
-      domEl("strong", { text: targetTitle }),
-      "」，本机为「",
-      domEl("strong", { text: localTitle }),
-      "」。建议统一游戏规则（或双方都切为「通用局域网模式」）。"
-    );
-    if (btn) {
-      btn.textContent = `切换为「${targetTitle}」`;
-      btn.classList.remove("hidden");
-    }
-  }
-  notice.classList.remove("hidden");
-}
-
-async function waitForMatrixReports(startedAt) {
-  const expectedIds = ((state.status && state.status.peers) || [])
-    .filter((p) => !(p.telemetry && p.telemetry.vip_conflict) && p.telemetry && p.telemetry.route_mode !== "unreachable")
-    .map((p) => p.id);
-  if (!expectedIds.length) return;
-
-  for (let i = 0; i < 8; i++) {
-    const snap = state.status || {};
-    if (!snap.running) return;
-    const freshReports = new Set(
-      (snap.matrix || [])
-        .filter((r) => new Date(r.at).getTime() >= startedAt - 2000)
-        .map((r) => r.from)
-    );
-    if (expectedIds.every((id) => freshReports.has(id))) return;
-    await new Promise((r) => setTimeout(r, 1400));
-    await refreshStatus();
-  }
-}
-
-async function runMatrixTest(btn) {
-  const startedAt = Date.now();
-  await withButtonBusy(btn, "测试中...", async () => {
-    try {
-      const res = await api("/api/mesh/matrix", { method: "POST", body: JSON.stringify({ count: 4 }) });
-      showToast(`本机行已测完（${(res.own_row || []).length} 个目标），正在收集队友上报...`);
-      await refreshStatus();
-      await waitForMatrixReports(startedAt);
-      showToast("全员互通测试完成，矩阵已更新");
-    } catch (err) {
-      showToast("互通测试失败: " + err.message, true);
-    }
-  });
-}
-
-async function runPathTest(peerId, btn) {
-  await withButtonBusy(btn, "验证中", async () => {
-    try {
-      const res = await api("/api/mesh/path-test", {
-        method: "POST",
-        body: JSON.stringify({ peer_id: peerId, attempts: 3 }),
-      });
-      if (res.result) showToast(res.result.verdict, !res.result.ok);
-      await refreshStatus();
-    } catch (err) {
-      showToast("通路验证失败: " + err.message, true);
-    }
-  });
-}
-
-async function runPathTestAll(btn) {
-  await withButtonBusy(btn, "全部验证中...", async () => {
-    try {
-      const res = await api("/api/mesh/path-test", {
-        method: "POST",
-        body: JSON.stringify({ peer_id: "all", attempts: 3 }),
-      });
-      const list = res.results || [];
-      const okCount = list.filter((x) => x.ok).length;
-      showToast(`虚网通路验证：${okCount} / ${list.length} 位队友可达`, okCount < list.length);
-      await refreshStatus();
-    } catch (err) {
-      showToast("通路验证失败: " + err.message, true);
-    }
-  });
-}
-
-async function runAutoVIP(btn) {
-  await withButtonBusy(btn, "分配中...", async () => {
-    try {
-      const res = await api("/api/mesh/auto-vip", { method: "POST", body: "{}" });
-      const plan = res.plan || [];
-      if (!plan.length) {
-        showToast("当前没有虚拟 IP 冲突的队友，无需分配");
-      } else {
-        const lines = plan.map(
-          (p) => `${p.peer_name}: ${p.current_vip} → ${p.suggested_vip}${p.sent ? "" : "（待打通后推送）"}`
-        );
-        showToast(`已生成自动分配方案：${lines.join("；")}`);
-      }
-      await refreshStatus();
-    } catch (err) {
-      showToast("自动分配失败: " + err.message, true);
-    }
-  });
-}
-
-function renderTestServer(ts) {
-  const on = !!(ts && ts.running);
-  $("navTestSrvDot").classList.toggle("hidden", !on);
-  $("tsStateBadge").textContent = on ? `运行中 :${ts.port}` : "未开启";
-  $("tsStateBadge").className = "badge " + (on ? "badge-ok" : "badge-neutral");
-
-  if (!state.busyTestSrv) {
-    $("btnToggleTestSrv").textContent = on ? "停止 IPv6 测试服务" : "开启 IPv6 测试服务";
-    $("btnToggleTestSrv").className = "btn " + (on ? "btn-secondary" : "btn-primary");
-  }
-  $("btnCopyTestEndpoint").classList.toggle("hidden", !on);
-  $("btnFillSelfTest").classList.toggle("hidden", !on);
-  $("tsLiveBox").classList.toggle("hidden", !on);
-
-  if (on) {
-    const ep = `[${ts.listen_v6}]:${ts.port}`;
-    $("tsListenAddr").textContent = ep;
-    $("tsTcpHits").textContent = String(ts.tcp_hits || 0);
-    $("tsUdpHits").textContent = String(ts.udp_hits || 0);
-    $("tsLastClient").textContent = ts.last_client ? `最近: ${ts.last_client}` : "尚无来访";
-    $("tsLastClient").title = ts.last_client || "";
-    $("tsTNCCommand").textContent = ts.tnc_command || `Test-NetConnection -ComputerName ${ts.listen_v6} -Port ${ts.port}`;
-    if (ts.vip_tnc_command) {
-      $("tsVIPCmdRow").classList.remove("hidden");
-      $("tsVIPCmd").textContent = ts.vip_tnc_command;
-    } else {
-      $("tsVIPCmdRow").classList.add("hidden");
-    }
-  }
-}
-
-function renderPreflightResult(data) {
-  state.preflight = data;
-  const badge = $("preflightVerdictBadge");
-  if (data.overall_ready) {
-    badge.textContent = "联机前提满足 ✓";
-    badge.className = "badge badge-ok";
-  } else {
-    badge.textContent = "存在待处理项";
-    badge.className = "badge badge-warn";
-  }
-
-  const grid = $("preflightList");
-  const items = data.items || [];
-  if (!items.length) {
-    grid.innerHTML = '<div class="preflight-empty">未返回自检项目</div>';
-    return;
-  }
-  const lvlText = { ok: "通过", warn: "提示", error: "阻断" };
-  const lvlCls = { ok: "badge-ok", warn: "badge-warn", error: "badge-danger" };
-
-  grid.innerHTML = "";
-  for (const it of items) {
-    const card = document.createElement("div");
-    card.className = `preflight-item lvl-${it.level || "warn"}`;
-    card.innerHTML = `
-      <div class="pf-top">
-        <span>${escapeHtml(it.name)}</span>
-        <span class="badge ${lvlCls[it.level] || "badge-neutral"}">${lvlText[it.level] || it.level}</span>
-      </div>
-      <div class="pf-summary">${escapeHtml(it.summary)}</div>
-      <div class="pf-detail mono">${escapeHtml(it.detail || "")}</div>
-    `;
-    grid.appendChild(card);
-  }
-
-  if (Array.isArray(data.peer_pings)) {
-    for (const p of data.peer_pings) {
-      state.peerPings[p.peer_id] = p;
-    }
-    if (state.status) {
-      renderPeers(state.status.peers || [], !!state.status.running);
-      renderPeerPingTable(state.status.peers || []);
-    }
-  }
-}
-
-function renderLobbyGames() {
-  const container = $("lobbyGameList");
-  const activeId = (state.status && state.status.active_game && state.status.active_game.id) || state.config.gameId;
-  const activeGame = state.games.find((g) => g.id === activeId) || state.games[0];
-
-  container.innerHTML = "";
-  for (const g of state.games) {
-    const isActive = activeGame && g.id === activeGame.id;
-    const btn = document.createElement("button");
-    btn.className = "game-tile" + (isActive ? " active" : "");
-    btn.type = "button";
-    btn.title = g.name;
-    const shortName = GAME_SHORT_NAMES[g.id] || g.name;
-    const ports = formatPortRanges(g);
-    btn.innerHTML = `
-      <span class="game-monogram mono">${escapeHtml(GAME_MONOGRAMS[g.id] || "LAN")}</span>
-      <span class="game-tile-main">
-        <div class="game-tile-name">${escapeHtml(shortName)}</div>
-        <div class="game-tile-ports mono">${escapeHtml(ports)}</div>
-      </span>
-      <svg class="game-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="20 6 9 17 4 12"/>
-      </svg>
-    `;
-    btn.addEventListener("click", () => selectGame(g));
-    container.appendChild(btn);
-  }
-  if (activeGame) {
-    $("lobbyGameHint").textContent = `${activeGame.name}：${activeGame.pre_launch_hint}`;
-  }
-}
-
-function renderGamesCatalog() {
-  const container = $("gamesCatalog");
-  const activeId = (state.status && state.status.active_game && state.status.active_game.id) || state.config.gameId;
-  container.innerHTML = "";
-
-  const dirLabels = {
-    bidirectional: "双向广播 (房主/客户端互发)",
-    client_to_host: "客户端查询 -> 房主应答",
-    bidirectional_per_nic: "每网卡独立绑定广播",
+(() => {
+  "use strict";
+
+  const VIEW_TITLES = {
+    dashboard: "仪表盘",
+    peers: "节点",
+    logs: "请求",
+    games: "配置",
+    tools: "工具",
+    about: "关于",
   };
 
-  for (const g of state.games) {
-    const isActive = g.id === activeId;
-    const card = document.createElement("div");
-    card.className = "game-spec-card" + (isActive ? " active" : "");
+  const DRAWER_META = {
+    diag: { title: "体检与测试台", act: "preflight", actTitle: "立即运行一键体检" },
+    theme: { title: "主题" },
+    routing: { title: "去中心化 Mesh 路由" },
+    network: { title: "进阶配置" },
+    system: { title: "常规与进程控制" },
+    disclaimer: { title: "免责声明" },
+  };
 
-    let customHtml = "";
-    if (g.id === "generic_lan") {
-      const customPortsStr = !g.broadcast_all_ports && (g.discovery_ports || []).length
-        ? g.discovery_ports.map((r) => (r.start === r.end ? String(r.start) : `${r.start}-${r.end}`)).join(", ")
-        : state.config.genericPortsSpec;
-      customHtml = `
-        <div class="generic-editor" id="genericEditor">
-          <label class="switch-row">
-            <input type="checkbox" id="chkGenericAllPorts" ${g.broadcast_all_ports ? "checked" : ""} />
-            <span>放行全部非系统噪声 UDP 发现广播（免填端口）</span>
-          </label>
-          <div class="generic-port-row">
-            <input class="mono" id="inpGenericPorts" value="${escapeHtml(customPortsStr)}" placeholder="自定义端口，如 6112, 7777, 2302-2400" ${g.broadcast_all_ports ? "disabled" : ""} />
-            <button class="btn btn-primary btn-sm" id="btnApplyGenericPorts" type="button">应用规则</button>
-          </div>
-        </div>
-      `;
+  const GAME_BADGES = {
+    war3_124e: "W3",
+    cs16_p47: "CS",
+    ron_tp: "RoN",
+    open_world: "MC",
+    generic_lan: "LAN",
+  };
+
+  const state = {
+    view: "dashboard",
+    dashTab: "peers",
+    peersSub: "cards",
+    status: null,
+    counters: null,
+    testServer: null,
+    games: [],
+    logs: [],
+    logLevel: "ALL",
+    logComp: "",
+    logSearch: "",
+    selectedTopoPeer: "",
+    configHydrated: false,
+    userRole: localStorage.getItem("v6_role") || "host",
+    userVIPCustomized: localStorage.getItem("v6_vip_custom") === "1",
+    dryRunPref: localStorage.getItem("v6_dry_run"),
+    prevBytes: null,
+    peakTx: 0,
+    peakRx: 0,
+    txHist: Array(24).fill(0),
+    rxHist: Array(24).fill(0),
+    txDisp: Array(24).fill(0),
+    rxDisp: Array(24).fill(0),
+    sparkRaf: 0,
+    selectedHops: 2,
+    routingDirty: false,
+    activeDrawer: "",
+    winPinned: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function pulseClass(el, cls, ms = 420) {
+    if (!el) return;
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+    if (ms > 0) setTimeout(() => el.classList.remove(cls), ms);
+  }
+
+  // Foolproof 3-layer clipboard copy: Native Win32 (Admin WebView2) -> Clipboard API -> off-screen textarea
+  async function copyText(text, triggerEl = null, label = "内容") {
+    const val = String(text || "").trim();
+    if (!val || val === "-" || val === "未检测到") {
+      toast(`暂无可复制的${label}`, "warn");
+      return false;
     }
-
-    const mtuBadge = g.requires_mtu_1500
-      ? "强制 MTU 1500"
-      : (g.virtual_mtu && g.virtual_mtu !== 1500 ? `预设 MTU ${g.virtual_mtu}` : "默认 MTU 1500");
-
-    card.innerHTML = `
-      <div class="spec-top">
-        <div>
-          <div class="spec-name">${escapeHtml(g.name)}</div>
-          <div class="spec-ver mono">${escapeHtml(g.version_hint)}</div>
-        </div>
-        <span class="badge ${isActive ? "badge-accent" : "badge-neutral"}">${isActive ? "当前生效" : "点击启用"}</span>
-      </div>
-      <div class="spec-pills mono">
-        <span class="badge badge-neutral">发现端口: ${escapeHtml(formatPortRanges(g))}</span>
-        <span class="badge badge-neutral">网段: /${g.min_subnet_prefix}</span>
-        <span class="badge badge-neutral">${mtuBadge}</span>
-        ${g.allow_multicast ? '<span class="badge badge-neutral">MC 组播发现</span>' : ""}
-        ${g.executable_hint ? `<span class="badge badge-neutral">进程: ${escapeHtml(g.executable_hint)}</span>` : ""}
-      </div>
-      <div class="micro-muted">广播模型：${escapeHtml(dirLabels[g.broadcast_direction] || g.broadcast_direction)} · Bind: ${escapeHtml(g.bind_mode)}</div>
-      <div class="spec-hint">${escapeHtml(g.pre_launch_hint)}</div>
-      ${customHtml}
-    `;
-
-    card.addEventListener("click", () => selectGame(g));
-    container.appendChild(card);
-
-    if (g.id === "generic_lan") {
-      const editor = card.querySelector("#genericEditor");
-      editor.addEventListener("click", (e) => e.stopPropagation());
-      const chkAll = card.querySelector("#chkGenericAllPorts");
-      const inpPorts = card.querySelector("#inpGenericPorts");
-      const btnApply = card.querySelector("#btnApplyGenericPorts");
-      chkAll.addEventListener("change", () => {
-        inpPorts.disabled = chkAll.checked;
-      });
-      btnApply.addEventListener("click", async () => {
-        try {
-          const res = await api("/api/game/custom", {
-            method: "POST",
-            body: JSON.stringify({
-              broadcast_all_ports: chkAll.checked,
-              ports_spec: chkAll.checked ? "" : inpPorts.value.trim(),
-            }),
-          });
-          state.config.genericAllPorts = chkAll.checked;
-          if (!chkAll.checked && inpPorts.value.trim()) {
-            state.config.genericPortsSpec = inpPorts.value.trim();
-          }
-          saveConfig();
-          const idx = state.games.findIndex((x) => x.id === "generic_lan");
-          if (idx >= 0 && res.game) state.games[idx] = res.game;
-          await selectGame(res.game || g);
-          showToast("已更新通用模式发现端口规则");
-        } catch (err) {
-          showToast("规则格式错误: " + err.message, true);
-        }
-      });
+    let ok = false;
+    if (typeof window.v6WinCopyText === "function") {
+      try { ok = Boolean(await window.v6WinCopyText(val)); } catch (_) {}
     }
-  }
-}
-
-async function selectGame(game) {
-  state.config.gameId = game.id;
-  saveConfig();
-  syncConfigInputs();
-  try {
-    await api("/api/game", {
-      method: "POST",
-      body: JSON.stringify({ game_id: game.id }),
-    });
-    await refreshStatus();
-    showToast(`已切换游戏规则: ${game.name}`);
-  } catch (err) {
-    showToast("切换游戏失败: " + err.message, true);
-  }
-}
-
-function renderPeers(peers, running) {
-  const body = $("squadBody");
-  if (!peers.length) {
-    const vip = (running && state.status?.room?.local_vip) || state.config.localVip;
-    body.innerHTML = `
-      <div class="guide-board">
-        <div class="guide-title">${running ? "虚拟局域网已启动，等待队友加入" : "三步开启纯 IPv6 局域网联机"}</div>
-        <div class="guide-steps">
-          <div class="guide-step">
-            <span class="step-num">1</span>
-            <div class="step-text">
-              <strong>${running ? "✓ 本机虚拟网卡已就绪 (" + escapeHtml(vip) + ")" : "启动联机开关"}</strong>
-              <span>${running ? "纯 IPv6 加密监听与虚拟网卡均已就绪，可直接在上方粘贴队友加入码。" : "左侧确认房主/队友身份并选择游戏或通用模式，点击「启动纯 IPv6 联机」。"}</span>
-            </div>
-          </div>
-          <div class="guide-step">
-            <span class="step-num">2</span>
-            <div class="step-text">
-              <strong>交换 v6e:// 加入码</strong>
-              <span>复制左侧你的加入码发给好友；把好友发来的加入码粘贴到上方输入框加入队列。</span>
-            </div>
-          </div>
-          <div class="guide-step">
-            <span class="step-num">3</span>
-            <div class="step-text">
-              <strong>一键互测延迟后开玩</strong>
-              <span>先点「全部测速」或到「连通测试」页用测试服务验通，确认队友绿灯后进游戏开房即可。</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  body.innerHTML = "";
-  for (const p of peers) {
-    const t = p.telemetry || {};
-    const route = ROUTE_META[t.route_mode] || ROUTE_META.unknown;
-    const routeText = t.route_mode === "relayed" && t.relay_via
-      ? `中继 (${escapeHtml(t.relay_via)})`
-      : route.label;
-
-    const ping = state.peerPings[p.id];
-    const rttVal = (ping && ping.received > 0 ? ping.avg_ms : Number(t.rtt_ms)) || 0;
-    const rttText = rttVal > 0 ? `${rttVal.toFixed(1)} ms` : "-- ms";
-    const rttClass = rttVal <= 0 ? "rtt-none" : rttVal < 55 ? "rtt-good" : rttVal < 120 ? "rtt-mid" : "rtt-poor";
-
-    const displayName = p.name || p.id;
-    const initials = displayName.slice(0, 2).toUpperCase();
-    const roleBadge = p.role === "host" ? '<span class="badge badge-accent">房主</span>' : "";
-    const localGame = (state.status?.room?.active_game_id) || state.config.gameId || "generic_lan";
-    const peerGameLabel = p.game ? gameTitle(p.game) : "";
-    const peerGameMismatch = !!(p.game && p.game !== localGame);
-    const gameBadge = peerGameLabel
-      ? `<span class="badge ${peerGameMismatch ? "badge-warn" : "badge-neutral"}" title="${peerGameMismatch ? "对方与本机当前游戏规则不一致" : "对方当前游戏规则"}">${escapeHtml(peerGameLabel)}</span>`
-      : "";
-    const conflictBadge = t.vip_conflict
-      ? `<span class="badge badge-warn" title="${escapeHtml(t.conflict_reason || "虚拟 IP 冲突")}">VIP冲突 · 建议 ${escapeHtml(t.suggested_vip || "更换")}</span>`
-      : "";
-    const endpoint = t.endpoint || `[${p.v6}]:${p.p}`;
-    const loss = ping ? ping.loss_pct : (Number(t.loss_pct) || 0);
-
-    const pingSummaryHtml = ping
-      ? `<div class="peer-ping-pill mono">
-           <span>测速 ${ping.received}/${ping.sent} · Min ${ping.min_ms.toFixed(1)} / Avg ${ping.avg_ms.toFixed(1)} / Max ${ping.max_ms.toFixed(1)} ms · 抖动 ${ping.jitter_ms.toFixed(1)} ms</span>
-         </div>`
-      : "";
-
-    const card = document.createElement("div");
-    card.className = "peer-card";
-    card.innerHTML = `
-      <div class="peer-main-row">
-        <div class="peer-id-left">
-          <div class="peer-avatar">${escapeHtml(initials)}</div>
-          <div style="min-width:0">
-            <div class="peer-title-row">
-              <span class="peer-name">${escapeHtml(displayName)}</span>
-              ${roleBadge}
-              ${gameBadge}
-              <button class="vip-tag mono" data-copy-vip="${escapeHtml(p.vip)}" title="点击复制虚拟 IP">${escapeHtml(p.vip)}</button>
-              ${conflictBadge}
-            </div>
-            <div class="peer-ep mono" title="${escapeHtml(endpoint)}">${escapeHtml(endpoint)}</div>
-          </div>
-        </div>
-
-        <div class="peer-metrics-right">
-          <span class="badge ${route.cls}">${routeText}</span>
-          <div class="rtt-readout mono ${rttClass}">${rttText}</div>
-        </div>
-      </div>
-
-      ${pingSummaryHtml}
-
-      <div class="peer-foot-row">
-        <div class="peer-traffic mono">
-          <span>↑ ${formatBytes(t.tx_bytes)} (${t.tx_packets || 0})</span>
-          <span>↓ ${formatBytes(t.rx_bytes)} (${t.rx_packets || 0})</span>
-          <span>丢包 ${loss.toFixed(1)}%</span>
-          <span>最近通信 ${formatRelativeTime(t.last_seen)}</span>
-        </div>
-        <div class="peer-ops">
-          <button class="btn btn-secondary btn-sm" data-ping="${escapeHtml(p.id)}" ${running ? "" : "disabled"}>测速</button>
-          <button class="btn btn-secondary btn-sm" data-pathtest="${escapeHtml(p.id)}" ${running && !t.vip_conflict ? "" : "disabled"}>验证通路</button>
-          <button class="btn btn-secondary btn-sm" data-punch="${escapeHtml(p.id)}">同步打洞</button>
-          <button class="btn btn-ghost-danger" data-remove="${escapeHtml(p.id)}">移除</button>
-        </div>
-      </div>
-    `;
-    body.appendChild(card);
-  }
-
-  body.querySelectorAll("[data-copy-vip]").forEach((btn) => {
-    btn.addEventListener("click", () => copyText(btn.dataset.copyVip, `已复制虚拟 IP: ${btn.dataset.copyVip}`));
-  });
-
-  body.querySelectorAll("[data-pathtest]").forEach((btn) => {
-    btn.addEventListener("click", () => runPathTest(btn.dataset.pathtest, btn));
-  });
-
-  body.querySelectorAll("[data-ping]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      btn.disabled = true;
-      btn.textContent = "测速中";
+    if (!ok && navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(val); ok = true; } catch (_) {}
+    }
+    if (!ok) {
       try {
-        const res = await api("/api/peers/ping", {
-          method: "POST",
-          body: JSON.stringify({ peer_id: btn.dataset.ping, count: 5 }),
-        });
-        if (res.report) {
-          state.peerPings[res.report.peer_id] = res.report;
-          showToast(res.report.verdict, res.report.received === 0);
-        }
-        await refreshStatus();
-      } catch (err) {
-        showToast("测速失败: " + err.message, true);
-        btn.disabled = false;
-        btn.textContent = "测速";
-      }
-    });
-  });
-
-  body.querySelectorAll("[data-punch]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      try {
-        await api("/api/peers/punch", {
-          method: "POST",
-          body: JSON.stringify({ peer_id: btn.dataset.punch }),
-        });
-        showToast("已触发 SPI 同步双向打洞脉冲");
-      } catch (err) {
-        showToast("打洞失败: " + err.message, true);
-      }
-    });
-  });
-
-  body.querySelectorAll("[data-remove]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      try {
-        await api("/api/peers/remove", {
-          method: "POST",
-          body: JSON.stringify({ peer_id: btn.dataset.remove }),
-        });
-        delete state.peerPings[btn.dataset.remove];
-        await refreshStatus();
-        showToast("已移除该队友并收紧防火墙白名单");
-      } catch (err) {
-        showToast("移除失败: " + err.message, true);
-      }
-    });
-  });
-}
-
-function renderPeerPingTable(peers) {
-  const tbody = $("peerPingTableBody");
-  if (!peers.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="micro-muted">尚未添加队友，请在「联机大厅」加入队友后测速</td></tr>';
-    return;
-  }
-  tbody.innerHTML = "";
-  for (const p of peers) {
-    const rep = state.peerPings[p.id];
-    const route = ROUTE_META[(rep && rep.route_mode) || p.telemetry?.route_mode || "unknown"] || ROUTE_META.unknown;
-    const tr = document.createElement("tr");
-    if (!rep) {
-      tr.innerHTML = `
-        <td><strong>${escapeHtml(p.name || p.id)}</strong><div class="micro-muted mono">${escapeHtml(p.vip)}</div></td>
-        <td><span class="badge ${route.cls}">${route.label}</span></td>
-        <td class="mono micro-muted">--</td>
-        <td class="micro-muted">尚未测速</td>
-      `;
+        const ta = document.createElement("textarea");
+        ta.value = val;
+        ta.setAttribute("readonly", "");
+        ta.style.cssText = "position:fixed;left:-9999px;top:-9999px;opacity:0;";
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, val.length);
+        ok = document.execCommand("copy");
+        ta.remove();
+      } catch (_) {}
+    }
+    if (ok) {
+      if (triggerEl) pulseClass(triggerEl, "copied", 1600);
+      const preview = val.length > 36 ? val.slice(0, 36) + "..." : val;
+      toast(`已复制${label}：${preview}`, "ok");
     } else {
-      const rttTxt = rep.received > 0
-        ? `${rep.min_ms.toFixed(1)} / <strong>${rep.avg_ms.toFixed(1)}</strong> / ${rep.max_ms.toFixed(1)} ms`
-        : "--";
-      const jitterTxt = rep.received > 1 ? `抖动 ${rep.jitter_ms.toFixed(1)} ms` : "";
-      tr.innerHTML = `
-        <td><strong>${escapeHtml(rep.peer_name || p.name || p.id)}</strong><div class="micro-muted mono">${escapeHtml(rep.vip || p.vip)}</div></td>
-        <td>
-          <span class="badge ${route.cls}">${route.label}</span>
-          <div class="micro-muted mono" style="margin-top:3px">${rep.received}/${rep.sent} · 丢包 ${rep.loss_pct.toFixed(0)}%</div>
-        </td>
-        <td class="mono">${rttTxt}${jitterTxt ? `<div class="micro-muted" style="margin-top:2px">${jitterTxt}</div>` : ""}</td>
-        <td style="min-width:150px">${escapeHtml(rep.verdict)}</td>
-      `;
+      toast(`复制${label}失败，请手动选中复制`, "warn");
     }
-    tbody.appendChild(tr);
-  }
-}
-
-function renderRemoteProbeResult(rep) {
-  const box = $("remoteProbeResult");
-  box.classList.remove("hidden");
-  const tcpVal = rep.tcp_ok
-    ? `✓ 成功 (${rep.tcp_rtt_ms.toFixed(1)} ms)${rep.tcp_banner_ok ? " · TestService" : ""}`
-    : `✗ 失败 (${rep.tcp_error || "超时/拒绝"})`;
-  const udpVal = rep.udp_received > 0
-    ? `✓ ${rep.udp_received}/${rep.udp_sent} · 平均 ${rep.udp_avg_ms.toFixed(1)}ms · 抖动 ${rep.udp_jitter_ms.toFixed(1)}ms`
-    : `✗ 0/${rep.udp_sent} 无回包 (100% 丢包)`;
-  const suggHtml = (rep.suggestions || []).map((s) => `<li>${escapeHtml(s)}</li>`).join("");
-
-  box.innerHTML = `
-    <div class="probe-verdict-line">${escapeHtml(rep.verdict)}</div>
-    <div class="probe-metrics-row mono">
-      <div class="probe-stat-cell">
-        <span>TCP 连通 (等效 Test-NetConnection)</span>
-        <strong>${escapeHtml(tcpVal)}</strong>
-      </div>
-      <div class="probe-stat-cell">
-        <span>UDP 回声测速 (模拟游戏通道)</span>
-        <strong>${escapeHtml(udpVal)}</strong>
-      </div>
-    </div>
-    ${rep.observed_udp_endpoint || rep.observed_tcp_endpoint ? `
-      <div class="micro-muted mono">对方观测到的本机出口: ${escapeHtml(rep.observed_udp_endpoint || rep.observed_tcp_endpoint)}</div>
-    ` : ""}
-    ${suggHtml ? `<ul class="probe-suggestions">${suggHtml}</ul>` : ""}
-  `;
-}
-
-function renderNetworkDiagnostics(st, tap) {
-  const probe = st.self_probe || {};
-  const conflicts = probe.conflicts || {};
-  const fw = st.firewall || {};
-  const nic = st.nic || {};
-
-  $("diagStableV6").textContent = probe.stable_v6 || "未检测到全局稳定 IPv6";
-  $("diagCarrierBadge").textContent = probe.carrier_hint || "未识别";
-  $("diagTempV6").textContent = probe.temp_v6 || "--";
-  $("diagOutboundRtt").textContent = probe.outbound_ok ? `${probe.outbound_rtt_ms.toFixed(2)} ms` : "不可达";
-  $("diagDnsStatus").textContent = conflicts.strips_aaaa ? "系统DNS剥离AAAA (已旁路)" : "正常";
-
-  $("diagMappedEndpoint").textContent = probe.mapped_endpoint || "STUN 未获取到公网映射";
-  const stunBadge = $("diagStunBadge");
-  if (probe.port_preserved) {
-    stunBadge.textContent = "端口保真 ✓";
-    stunBadge.className = "badge badge-ok";
-  } else if (probe.outbound_ok) {
-    stunBadge.textContent = "存在改写";
-    stunBadge.className = "badge badge-warn";
-  } else {
-    stunBadge.textContent = "未连通";
-    stunBadge.className = "badge badge-neutral";
+    return ok;
   }
 
-  $("diagInbound").textContent = probe.inbound_udp ? "主动入站可达 ✓" : (probe.port_preserved ? "依赖 SPI 打洞" : "需同房中继");
-  $("diagFwProfiles").textContent = `专用:${fw.private_enabled ? "开" : "关"} / 公用:${fw.public_enabled ? "开" : "关"}`;
-  $("diagFwRules").textContent = `${(fw.active_rules || []).length} 条`;
+  function positionNavIndicator() {
+    const nav = $("sideNav");
+    const ind = $("navIndicator");
+    if (!nav || !ind) return;
+    const active = nav.querySelector(".nav-btn.active");
+    if (!active) return;
+    const y = active.offsetTop + Math.round((active.offsetHeight - 18) / 2);
+    ind.style.transform = `translateY(${y}px)`;
+  }
 
-  $("diagNicBadge").textContent = nic.mocked ? "MockNIC 演练" : (st.running ? "WinTun 运行中" : "WinTun 待机");
-  $("diagNicPrefix").textContent = `${(st.running && st.room?.local_vip) || state.config.localVip}/16 · MTU ${(st.running && nic.mtu) || resolvedStandbyMTU(state.config)}`;
-
-  $("cntOut").textContent = String(tap.captured_out || 0);
-  $("cntFan").textContent = String(tap.fanned_out || 0);
-  $("cntIn").textContent = String(tap.injected_in || 0);
-  $("cntDedup").textContent = String(tap.dropped_dedup || 0);
-  $("cntUni").textContent = `${tap.unicast_tx || 0}/${tap.unicast_rx || 0}`;
-  $("cntFrag").textContent = `${tap.fragments_sent || 0}/${tap.fragments_reassembled || 0}`;
-
-  $("btnDiagUseRedirect").classList.toggle("hidden", !conflicts.has_tun_conflict);
-
-  const tbody = $("adapterTableBody");
-  const adapters = conflicts.adapters || [];
-  if (!adapters.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="micro-muted">暂无 IPv4 网卡扫描数据，请点击「网络体检」</td></tr>';
-  } else {
-    tbody.innerHTML = "";
-    for (const a of adapters) {
-      const tr = document.createElement("tr");
-      const status = a.is_proxy_conflict
-        ? '<span class="badge badge-warn">TUN 广播冲突</span>'
-        : a.is_tun
-        ? '<span class="badge badge-neutral">TUN 接口</span>'
-        : '<span class="badge badge-ok">物理/普通</span>';
-      tr.innerHTML = `
-        <td>${escapeHtml(a.interface_alias)}</td>
-        <td class="mono">${escapeHtml(a.ipv4 || "-")}</td>
-        <td class="mono">${a.metric}</td>
-        <td>${a.has_default_route ? '<span class="badge badge-accent">0.0.0.0/0</span>' : "-"}</td>
-        <td>${status}</td>
-      `;
-      tbody.appendChild(tr);
+  function openDrawer(key) {
+    const meta = DRAWER_META[key];
+    if (!meta) return;
+    state.activeDrawer = key;
+    $("drawerTitle").textContent = meta.title;
+    const actBtn = $("btnDrawerAct");
+    if (actBtn) {
+      if (meta.act) {
+        actBtn.dataset.drawerAct = meta.act;
+        actBtn.title = meta.actTitle || "刷新";
+        actBtn.classList.remove("hidden");
+      } else {
+        actBtn.classList.add("hidden");
+      }
+    }
+    document.querySelectorAll(".drawer-pane").forEach((p) => p.classList.toggle("active", p.id === "dp-" + key));
+    const layer = $("drawerLayer");
+    if (layer) {
+      layer.classList.add("open");
+      layer.setAttribute("aria-hidden", "false");
     }
   }
 
-  const v6Body = $("v6AddrTableBody");
-  const v6List = probe.addresses || [];
-  if (!v6List.length) {
-    v6Body.innerHTML = '<tr><td colspan="4" class="micro-muted">未检测到全局 IPv6 地址</td></tr>';
-  } else {
-    v6Body.innerHTML = "";
-    for (const item of v6List) {
-      const tr = document.createElement("tr");
-      const stableTag = item.is_stable
-        ? '<span class="badge badge-ok">稳定后缀 (首选)</span>'
-        : '<span class="badge badge-neutral">临时隐私后缀</span>';
-      tr.innerHTML = `
-        <td>${escapeHtml(item.interface_alias)}</td>
-        <td class="mono selectable" style="word-break:break-all">${escapeHtml(item.address)}</td>
-        <td class="mono">${escapeHtml(item.suffix_origin || "-")}</td>
-        <td>${stableTag}</td>
-      `;
-      v6Body.appendChild(tr);
+  function closeDrawer() {
+    state.activeDrawer = "";
+    const layer = $("drawerLayer");
+    if (layer) {
+      layer.classList.remove("open");
+      layer.setAttribute("aria-hidden", "true");
     }
   }
-}
 
-function logMatchesFilter(rec) {
-  if (state.levelFilter !== "ALL" && rec.level !== state.levelFilter) return false;
-  if (!state.search) return true;
-  const hay = `${rec.component || ""} ${rec.msg || ""} ${rec.attrs ? JSON.stringify(rec.attrs) : ""}`.toLowerCase();
-  return hay.includes(state.search);
-}
+  function positionTabSlider(container) {
+    if (!container) return;
+    const slider = container.querySelector(".tab-slider");
+    const active = container.querySelector(".tab-pill.active");
+    if (!slider || !active) return;
+    const w = active.offsetWidth;
+    if (w <= 0) return;
+    slider.style.width = `${w}px`;
+    slider.style.transform = `translateX(${active.offsetLeft}px)`;
+  }
 
-function createLogRow(rec) {
-  const row = document.createElement("div");
-  row.className = "log-row";
-  const ts = rec.ts ? new Date(rec.ts).toTimeString().slice(0, 8) : "--:--:--";
-  const attrStr = rec.attrs && Object.keys(rec.attrs).length ? " " + JSON.stringify(rec.attrs) : "";
-  row.innerHTML = `
-    <span class="log-ts">${escapeHtml(ts)}</span>
-    <span class="log-lvl lvl-${escapeHtml(rec.level)}">${escapeHtml(rec.level)}</span>
-    <span class="log-comp" title="${escapeHtml(rec.component || "core")}">${escapeHtml(rec.component || "core")}</span>
-    <span class="log-msg">${escapeHtml((rec.msg || "") + attrStr)}</span>
-  `;
-  return row;
-}
+  function syncAllTabSliders() {
+    positionTabSlider($("dashTableTabs"));
+    positionTabSlider($("peersSubTabs"));
+    positionTabSlider($("segLogLevel"));
+  }
 
-function renderLogs() {
-  const box = $("logStream");
-  const frag = document.createDocumentFragment();
-  for (const rec of state.logs) {
-    if (logMatchesFilter(rec)) {
-      frag.appendChild(createLogRow(rec));
+  function setModeSlider(mode) {
+    const idx = mode === "bypass" ? 1 : (mode === "direct" ? 2 : 0);
+    const wrap = $("modePills");
+    if (wrap) wrap.style.setProperty("--idx", String(idx));
+    document.querySelectorAll("#modePills .mode-pill").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+  }
+
+  function syncQuickToggleCard(cardId, active, pop = false) {
+    const card = $(cardId);
+    if (!card) return;
+    const prev = card.classList.contains("active");
+    card.classList.toggle("active", Boolean(active));
+    if (pop && prev !== Boolean(active)) {
+      pulseClass(card.querySelector(".tp-icon"), "pop", 380);
     }
   }
-  box.innerHTML = "";
-  box.appendChild(frag);
-  if ($("chkAutoScroll").checked) {
-    box.scrollTop = box.scrollHeight;
+
+  function esc(str) {
+    return String(str ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
   }
-}
 
-function appendLiveLog(rec) {
-  state.logs.push(rec);
-  if (state.logs.length > 500) state.logs.shift();
-  if (!logMatchesFilter(rec)) return;
-  const box = $("logStream");
-  box.appendChild(createLogRow(rec));
-  while (box.childElementCount > 500) {
-    box.removeChild(box.firstElementChild);
+  function toast(msg, kind = "info") {
+    const host = $("toastStack");
+    if (!host) return;
+    const el = document.createElement("div");
+    el.className = "toast " + kind;
+    el.textContent = msg;
+    host.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transition = "opacity .24s";
+      setTimeout(() => el.remove(), 250);
+    }, 3200);
   }
-  if ($("chkAutoScroll").checked) {
-    box.scrollTop = box.scrollHeight;
-  }
-}
 
-async function refreshStatus() {
-  const data = await api("/api/status");
-  renderStatus(data);
-}
-
-function connectSSE() {
-  if (state.es) state.es.close();
-  const es = new EventSource("/api/events");
-  state.es = es;
-  es.addEventListener("log", (ev) => {
-    try {
-      appendLiveLog(JSON.parse(ev.data));
-    } catch {
-      // ignore
-    }
-  });
-  es.addEventListener("status", (ev) => {
-    try {
-      renderStatus(JSON.parse(ev.data));
-    } catch {
-      // ignore
-    }
-  });
-}
-
-function applyRedirectBypass() {
-  state.config.bridgeMode = "sendto_redirect";
-  saveConfig();
-  syncConfigInputs();
-  const running = !!(state.status && state.status.running);
-  showToast(running ? "已切换为 sendto_redirect，请重启联机生效" : "已预设 sendto_redirect 兼容模式");
-}
-
-async function runPingAll(triggerBtn) {
-  const oldText = triggerBtn.textContent;
-  triggerBtn.disabled = true;
-  triggerBtn.textContent = "测速中...";
-  try {
-    const res = await api("/api/peers/ping", {
-      method: "POST",
-      body: JSON.stringify({ peer_id: "all", count: 5 }),
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      ...opts,
     });
-    const list = res.results || [];
-    for (const r of list) {
-      state.peerPings[r.peer_id] = r;
-    }
-    await refreshStatus();
-    showToast(`已完成 ${list.length} 位队友延迟与抖动测试`);
-  } catch (err) {
-    showToast("全员测速失败: " + err.message, true);
-  } finally {
-    triggerBtn.textContent = oldText;
-    triggerBtn.disabled = false;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
   }
-}
 
-function wireEvents() {
-  document.querySelectorAll(".nav-item").forEach((btn) => {
-    btn.addEventListener("click", () => switchView(btn.dataset.view));
-  });
+  function splitBytes(n) {
+    n = Math.max(0, Number(n || 0));
+    if (n < 1024) return { num: String(Math.round(n)), unit: "B" };
+    if (n < 1048576) return { num: (n / 1024).toFixed(1), unit: "KB" };
+    if (n < 1073741824) return { num: (n / 1048576).toFixed(1), unit: "MB" };
+    return { num: (n / 1073741824).toFixed(2), unit: "GB" };
+  }
 
-  $("btnJumpGames").addEventListener("click", () => switchView("games"));
+  function fmtBytes(n) {
+    const p = splitBytes(n);
+    return `${p.num} ${p.unit}`;
+  }
 
-  document.querySelectorAll(".role-tab").forEach((btn) => {
-    btn.addEventListener("click", () => applyRoleChoice(btn.dataset.role));
-  });
+  function fmtDuration(startIso) {
+    if (!startIso) return "00:00:00";
+    const sec = Math.floor(Math.max(0, Date.now() - new Date(startIso).getTime()) / 1000);
+    const h = String(Math.floor(sec / 3600)).padStart(2, "0");
+    const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+    const s = String(sec % 60).padStart(2, "0");
+    return `${h}:${m}:${s}`;
+  }
 
-  $("inpQuickName").addEventListener("input", (e) => {
-    state.config.localName = e.target.value.trim() || "Player";
-    $("cfgLocalName").value = state.config.localName;
-    saveConfig();
-  });
+  function carrierShortCode(hint) {
+    if (!hint) return "v6";
+    if (hint.includes("电信")) return "电信";
+    if (hint.includes("联通")) return "联通";
+    if (hint.includes("移动")) return "移动";
+    if (hint.includes("教育")) return "教育";
+    return "v6";
+  }
 
-  // Settings drawer
-  $("btnOpenSettings").addEventListener("click", openDrawer);
-  $("btnPanelSettings").addEventListener("click", openDrawer);
-  $("btnCloseSettings").addEventListener("click", closeDrawer);
-  $("drawerBackdrop").addEventListener("click", closeDrawer);
-
-  $("cfgRole").addEventListener("change", (e) => {
-    const role = e.target.value;
-    if (!state.config.customVip) {
-      $("cfgLocalVIP").value = role === "host" ? "10.66.0.1" : "10.66.0.2";
-    }
-  });
-
-  $("cfgLocalVIP").addEventListener("input", () => {
-    state.config.customVip = true;
-  });
-
-  async function restartEngineWithCurrentConfig(successToast) {
-    if (state.busyEngine) return;
-    state.busyEngine = true;
-    const btn = $("btnToggleEngine");
-    if (btn) btn.disabled = true;
-    try {
-      await api("/api/stop", { method: "POST" });
-      await api("/api/start", {
-        method: "POST",
-        body: JSON.stringify({
-          local_name: state.config.localName || "Host",
-          role: state.config.role || "host",
-          local_vip: state.config.localVip || "10.66.0.1",
-          listen_port: Number(state.config.listenPort) || 0,
-          active_game_id: state.config.gameId || "war3_124e",
-          bridge_mode: state.config.bridgeMode || "auto",
-          mtu_mode: state.config.mtuMode || "auto",
-          dry_run: !!state.config.dryRun,
-        }),
+  // Native Frameless WebView2 Chrome (Slim Full-Width 34px Bar + Always-on-Top Pin)
+  function initNativeChrome() {
+    if (typeof window.v6WinDrag !== "function") return;
+    $("winBar")?.classList.remove("hidden");
+    document.querySelectorAll("[data-drag-region]").forEach((el) => {
+      el.addEventListener("mousedown", (e) => {
+        if (e.button !== 0 || e.target.closest("button, input, select, a, textarea")) return;
+        window.v6WinDrag();
       });
-      await refreshStatus();
-      showToast(successToast || "配置已应用并重启联机");
-    } catch (err) {
-      await refreshStatus().catch(() => {});
-      showToast("重启切换失败: " + err.message, true);
-    } finally {
-      state.busyEngine = false;
-      if (btn) btn.disabled = false;
-      if (state.status) renderStatus({ status: state.status, counters: state.counters, test_server: state.testServer });
+      el.addEventListener("dblclick", (e) => {
+        if (e.target.closest("button, input, select, a, textarea")) return;
+        window.v6WinToggleMax?.();
+      });
+    });
+    $("btnWinPin")?.addEventListener("click", async () => {
+      state.winPinned = !state.winPinned;
+      $("btnWinPin")?.classList.toggle("pinned", state.winPinned);
+      await window.v6WinSetTopMost?.(state.winPinned);
+      toast(state.winPinned ? "窗口已置顶" : "已取消窗口置顶", "info");
+    });
+    $("btnWinMin")?.addEventListener("click", () => window.v6WinMinimize?.());
+    $("btnWinMax")?.addEventListener("click", () => window.v6WinToggleMax?.());
+    $("btnWinClose")?.addEventListener("click", () => window.v6WinHide?.());
+  }
+
+  // Theme (Default Dark matching the Apple-clean reference screenshot)
+  function applyTheme(theme) {
+    const dark = theme !== "light";
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    localStorage.setItem("v6_theme", dark ? "dark" : "light");
+    $("iconSun")?.classList.toggle("hidden", !dark);
+    $("iconMoon")?.classList.toggle("hidden", dark);
+    if ($("lblThemeText")) $("lblThemeText").textContent = dark ? "浅色外观" : "深色外观";
+    if ($("menuThemeVal")) $("menuThemeVal").textContent = dark ? "深色" : "浅色";
+    document.querySelectorAll("[data-theme-pick]").forEach((b) => {
+      b.classList.toggle("active", (b.dataset.themePick === "dark") === dark);
+    });
+    window.v6WinSetTheme?.(dark);
+  }
+
+  // Navigation (Supports "about" inline sub-page under "tools" + gliding blue sidebar pill)
+  function switchView(view) {
+    if (!VIEW_TITLES[view]) return;
+    closeDrawer();
+    state.view = view;
+    $("viewTitle").textContent = VIEW_TITLES[view];
+    const navKey = view === "about" ? "tools" : view;
+    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === navKey));
+    document.querySelectorAll(".view").forEach((p) => p.classList.toggle("active", p.id === "view-" + view));
+    $("btnHeaderBack")?.classList.toggle("hidden", view !== "about");
+    $("btnProbe")?.classList.toggle("hidden", view === "tools" || view === "about");
+    requestAnimationFrame(() => {
+      positionNavIndicator();
+      syncAllTabSliders();
+    });
+    if (view === "peers" && state.status) {
+      if (state.peersSub === "topo") renderTopologySVG($("topologySvg"), state.status, true);
+      if (state.peersSub === "matrix") renderMatrix(state.status);
+    }
+    if (view === "logs") renderLogs();
+  }
+
+  function switchDashTab(tab) {
+    state.dashTab = tab;
+    document.querySelectorAll("#dashTableTabs .tab-pill").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    positionTabSlider($("dashTableTabs"));
+    document.querySelectorAll(".dash-tab-pane").forEach((p) => p.classList.toggle("active", p.id === "dt-" + tab));
+    if (tab === "topo" && state.status) renderTopologySVG($("miniTopologySvg"), state.status, false);
+    if (tab === "events") renderDashEvents();
+  }
+
+  function switchPeersSub(sub) {
+    state.peersSub = sub;
+    document.querySelectorAll("#peersSubTabs .tab-pill").forEach((b) => b.classList.toggle("active", b.dataset.sub === sub));
+    positionTabSlider($("peersSubTabs"));
+    document.querySelectorAll("#view-peers .subpane").forEach((p) => p.classList.toggle("active", p.id === "ps-" + sub));
+    if (sub === "topo" && state.status) renderTopologySVG($("topologySvg"), state.status, true);
+    if (sub === "matrix" && state.status) renderMatrix(state.status);
+  }
+
+  function setRoleUI(role, applyDefaultVIP = false) {
+    const r = role === "peer" ? "peer" : "host";
+    state.userRole = r;
+    localStorage.setItem("v6_role", r);
+    $("chkHostRole").checked = r === "host";
+    $("lblRoleSwitchTitle").textContent = r === "host" ? "房主模式" : "队友模式";
+    $("lblRoleSwitchSub").textContent = r === "host" ? "默认 10.66.0.1" : "自动分配不冲突 IP";
+    $("heroRoleTag").textContent = r === "host" ? "房主" : "队友";
+
+    if (applyDefaultVIP && !state.userVIPCustomized) {
+      const defPeer = state.status?.default_peer_vip || "10.66.0.2";
+      const nextVIP = r === "host" ? "10.66.0.1" : defPeer;
+      $("inpLocalVIP").value = nextVIP;
+      $("lblQuickVIP").textContent = nextVIP;
+      $("heroMainIP").textContent = nextVIP;
+      pulseClass($("lblQuickVIP"), "val-pop", 300);
+      pulseClass($("heroMainIP"), "val-pop", 300);
+      if ($("inpQuickName").value === "Host" && r === "peer") $("inpQuickName").value = "Player";
+      else if ($("inpQuickName").value === "Player" && r === "host") $("inpQuickName").value = "Host";
     }
   }
 
-  $("cfgDryRun").addEventListener("change", () => {
-    state.config.dryRun = $("cfgDryRun").checked;
-    saveConfig();
-    syncConfigInputs(true);
-    if (state.status) renderStatus({ status: state.status, counters: state.counters, test_server: state.testServer });
-  });
+  function currentRoomPayload() {
+    const gameId = state.status?.active_game?.id || state.status?.room?.active_game_id || "generic_lan";
+    return {
+      local_name: ($("inpQuickName").value || "Player").trim(),
+      role: state.userRole,
+      local_vip: ($("inpLocalVIP").value || "").trim(),
+      listen_port: Number($("inpListenPort").value || 0),
+      active_game_id: gameId,
+      bridge_mode: $("selBridgeMode").value || "auto",
+      mtu_mode: $("selMTUMode").value || "auto",
+      dry_run: $("inpDryRun").checked,
+    };
+  }
 
-  $("btnSaveSettings").addEventListener("click", async () => {
-    const vip = $("cfgLocalVIP").value.trim() || "10.66.0.1";
-    const portNum = parseInt($("cfgPort").value, 10);
-    if (Number.isNaN(portNum) || portNum < 0 || portNum > 65535) {
-      return showToast("UDP 端口必须在 0 - 65535 之间", true);
+  async function restartEngineWithCurrentConfig() {
+    try {
+      if (state.status?.running) await api("/api/stop", { method: "POST" });
+      const res = await api("/api/start", { method: "POST", body: JSON.stringify(currentRoomPayload()) });
+      if (res.status) applySnapshot({ status: res.status, counters: state.counters, test_server: state.testServer });
+      toast("已按当前配置重启联机引擎", "ok");
+    } catch (err) {
+      toast("重启失败: " + err.message, "err");
     }
-    state.config.localName = $("cfgLocalName").value.trim() || "Host";
-    state.config.role = $("cfgRole").value;
-    state.config.localVip = vip;
-    state.config.listenPort = portNum;
-    state.config.bridgeMode = $("cfgBridge").value;
-    state.config.mtuMode = ($("cfgMTUMode") && $("cfgMTUMode").value) || "auto";
-    state.config.dryRun = $("cfgDryRun").checked;
-    saveConfig();
-    syncConfigInputs(true);
-    closeDrawer();
+  }
 
-    const running = !!(state.status && state.status.running);
-    const liveDry = !!(state.status?.nic?.mocked ?? state.status?.room?.dry_run);
-    if (running && liveDry !== state.config.dryRun) {
-      await restartEngineWithCurrentConfig(state.config.dryRun ? "已切回无驱动演练模式并重启" : "已关闭演练模式并切回 WinTun 真实网卡");
+  function hydrateConfigOnce(st) {
+    if (state.configHydrated || !st) return;
+    state.configHydrated = true;
+    const room = st.room || {};
+    if (room.local_name) $("inpQuickName").value = room.local_name;
+    if (room.role === "host" || room.role === "peer") setRoleUI(room.role, false);
+    else setRoleUI(state.userRole, false);
+
+    if (room.local_vip) {
+      $("inpLocalVIP").value = room.local_vip;
+      $("lblQuickVIP").textContent = room.local_vip;
+      $("heroMainIP").textContent = room.local_vip;
+    } else if (state.userRole === "peer" && st.default_peer_vip) {
+      $("inpLocalVIP").value = st.default_peer_vip;
+      $("lblQuickVIP").textContent = st.default_peer_vip;
+      $("heroMainIP").textContent = st.default_peer_vip;
+    }
+    if (room.listen_port) $("inpListenPort").value = String(room.listen_port);
+    if (room.bridge_mode) $("selBridgeMode").value = room.bridge_mode;
+    if (room.mtu_mode) $("selMTUMode").value = room.mtu_mode;
+
+    // Safeguard: never overwrite user's explicit Dry-Run choice on subsequent SSE/polling frames.
+    if (state.dryRunPref === "1") $("inpDryRun").checked = true;
+    else if (state.dryRunPref === "0") $("inpDryRun").checked = false;
+    else $("inpDryRun").checked = Boolean(room.dry_run);
+
+    syncDryRunUI(st);
+  }
+
+  function syncDryRunUI(st, pop = false) {
+    const activeDry = Boolean(st?.running && st?.room?.dry_run);
+    const pendingDry = Boolean($("inpDryRun").checked);
+    const isDry = activeDry || pendingDry;
+    $("chkQuickVNIC").checked = !isDry;
+    syncQuickToggleCard("cardQuickVNIC", !isDry, pop);
+    $("lblVnicSub").textContent = isDry ? "演练模式 (Mock)" : (st?.running ? "WinTun 已开启" : "WinTun 真实模式");
+    const notice = $("dryRunNotice");
+    if (isDry) {
+      notice.classList.remove("hidden");
+      $("dryRunNoticeText").textContent = activeDry
+        ? "当前正运行无驱动演练模式 (Dry-Run)，仅使用内存模拟网卡；正式进游戏请开启虚拟网卡。"
+        : "已切换至无驱动演练模式 (Dry-Run)；正式进游戏前请切回真实 WinTun 网卡。";
+    } else {
+      notice.classList.add("hidden");
+    }
+  }
+
+  function renderGameMismatch(st) {
+    const notice = $("gameMismatchNotice");
+    const txt = $("gameMismatchText");
+    const btn = $("btnSyncHostGame");
+    if (!st || !st.running || !Array.isArray(st.peers) || st.peers.length === 0) {
+      notice.classList.add("hidden");
       return;
     }
-    showToast(running ? "配置已保存（将在下次重启联机后全部生效）" : "配置已保存");
-  });
-
-  $("btnResetCfg").addEventListener("click", () => {
-    state.config = { ...DEFAULT_CONFIG };
-    saveConfig();
-    syncConfigInputs(true);
-    if (state.status) renderStatus({ status: state.status, counters: state.counters, test_server: state.testServer });
-    showToast("已恢复默认参数");
-  });
-
-  $("btnExitDryRun")?.addEventListener("click", () =>
-    withButtonBusy($("btnExitDryRun"), "切换中...", async () => {
-      state.config.dryRun = false;
-      saveConfig();
-      syncConfigInputs(true);
-      if (state.status && state.status.running) {
-        await restartEngineWithCurrentConfig("已退出演练模式并切回真实 WinTun 网卡");
+    const myGame = st.active_game?.id || st.room?.active_game_id || "";
+    const myRole = st.room?.role || state.userRole;
+    const gameName = (id) => state.games.find((g) => g.id === id)?.name || id;
+    if (myRole !== "host") {
+      const hostPeer = st.peers.find((p) => p.role === "host" && p.game_id && p.game_id !== myGame);
+      if (hostPeer) {
+        txt.textContent = `房主「${hostPeer.name || hostPeer.id}」正在使用「${gameName(hostPeer.game_id)}」，与本机「${gameName(myGame)}」不一致。`;
+        btn.dataset.targetGame = hostPeer.game_id;
+        btn.classList.remove("hidden");
+        notice.classList.remove("hidden");
         return;
       }
-      if (state.status) renderStatus({ status: state.status, counters: state.counters, test_server: state.testServer });
-      showToast("已关闭演练模式，启动联机将使用真实 WinTun 网卡");
-    })
-  );
-
-  $("btnResetIdentity").addEventListener("click", async () => {
-    try {
-      await api("/api/identity/reset", { method: "POST" });
-      state.peerPings = {};
-      await refreshStatus();
-      closeDrawer();
-      showToast("已生成新身份密钥并清空缓存队友");
-    } catch (err) {
-      showToast("重置身份失败: " + err.message, true);
-    }
-  });
-
-  // Theme & Accent
-  $("btnThemeToggle").addEventListener("click", () => {
-    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    applyAppearance(next, null);
-  });
-
-  document.querySelectorAll("#themeModeGroup [data-theme-choice]").forEach((btn) => {
-    btn.addEventListener("click", () => applyAppearance(btn.dataset.themeChoice, null));
-  });
-
-  document.querySelectorAll("#accentGroup .swatch").forEach((btn) => {
-    btn.addEventListener("click", () => applyAppearance(null, btn.dataset.accent));
-  });
-
-  // Notice CTAs
-  $("btnFixConflict").addEventListener("click", applyRedirectBypass);
-  $("btnDiagUseRedirect").addEventListener("click", applyRedirectBypass);
-  $("btnQuickDryRun").addEventListener("click", () => {
-    state.config.dryRun = true;
-    saveConfig();
-    syncConfigInputs();
-    if (state.status) renderStatus({ status: state.status, counters: state.counters, test_server: state.testServer });
-    showToast("已开启无驱动演练模式 (Dry-Run)");
-  });
-
-  // Probe & Export Diagnostics
-  $("btnProbe").addEventListener("click", async () => {
-    try {
-      const res = await api("/api/probe", {
-        method: "POST",
-        body: JSON.stringify({ port: Number(state.config.listenPort) || 0 }),
-      });
-      await refreshStatus();
-      if (res.warning) {
-        showToast("体检完成（含警告）: " + res.warning, true);
-      } else {
-        showToast("已完成本地 IPv6 与冲突体检");
+    } else {
+      const diffs = st.peers.filter((p) => p.game_id && p.game_id !== myGame);
+      if (diffs.length > 0) {
+        txt.textContent = `队友「${diffs.map((p) => p.name || p.id).join("、")}」游戏规则与房主不一致，请提醒对方同步。`;
+        btn.classList.add("hidden");
+        notice.classList.remove("hidden");
+        return;
       }
-    } catch (err) {
-      showToast("体检失败: " + err.message, true);
     }
-  });
+    notice.classList.add("hidden");
+  }
 
-  $("btnDiagExport").addEventListener("click", async () => {
-    try {
-      const res = await api("/api/diag/export", { method: "POST" });
-      showToast("诊断快照已导出: " + res.path);
-    } catch (err) {
-      showToast("导出失败: " + err.message, true);
+  function drawSingleSpark(lineEl, areaEl, arr) {
+    if (!lineEl || !areaEl) return;
+    const w = 220, h = 76, padTop = 8, padBottom = 4;
+    const maxVal = Math.max(512, ...arr);
+    const step = w / Math.max(1, arr.length - 1);
+    const pts = arr.map((v, i) => [i * step, h - padBottom - (v / maxVal) * (h - padTop - padBottom)]);
+    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 1; i < pts.length; i++) {
+      const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+      const cx = ((x0 + x1) / 2).toFixed(1);
+      d += ` C ${cx} ${y0.toFixed(1)}, ${cx} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
     }
-  });
+    lineEl.setAttribute("d", d);
+    areaEl.setAttribute("d", `${d} L ${w} ${h} L 0 ${h} Z`);
+  }
 
-  // Engine Start / Stop
-  $("btnToggleEngine").addEventListener("click", async () => {
-    if (state.busyEngine) return;
-    state.busyEngine = true;
-    const btn = $("btnToggleEngine");
-    btn.disabled = true;
+  function animateSparklines() {
+    if (state.sparkRaf) cancelAnimationFrame(state.sparkRaf);
+    const fromTx = state.txDisp.slice();
+    const fromRx = state.rxDisp.slice();
+    const toTx = state.txHist.slice();
+    const toRx = state.rxHist.slice();
+    const t0 = performance.now();
+    const dur = 420;
+    const stepFrame = (now) => {
+      const raw = Math.min(1, (now - t0) / dur);
+      const ease = 1 - Math.pow(1 - raw, 3);
+      for (let i = 0; i < toTx.length; i++) {
+        state.txDisp[i] = fromTx[i] + (toTx[i] - fromTx[i]) * ease;
+        state.rxDisp[i] = fromRx[i] + (toRx[i] - fromRx[i]) * ease;
+      }
+      drawSingleSpark($("sparkTxLine"), $("sparkTxArea"), state.txDisp);
+      drawSingleSpark($("sparkRxLine"), $("sparkRxArea"), state.rxDisp);
+      if (raw < 1) state.sparkRaf = requestAnimationFrame(stepFrame);
+      else state.sparkRaf = 0;
+    };
+    state.sparkRaf = requestAnimationFrame(stepFrame);
+  }
 
-    try {
-      if (state.status && state.status.running) {
-        $("engineBtnText").textContent = "正在停止...";
-        await api("/api/stop", { method: "POST" });
-        showToast("已安全停止联机并回收网卡规则");
-      } else {
-        $("engineBtnText").textContent = "正在启动...";
-        await api("/api/start", {
-          method: "POST",
-          body: JSON.stringify({
-            local_name: state.config.localName || "Host",
-            role: state.config.role || "host",
-            local_vip: state.config.localVip || "10.66.0.1",
-            listen_port: Number(state.config.listenPort) || 0,
-            active_game_id: state.config.gameId || "war3_124e",
-            bridge_mode: state.config.bridgeMode || "auto",
-            mtu_mode: state.config.mtuMode || "auto",
-            dry_run: !!state.config.dryRun,
-          }),
+  function updateSpeeds(st, counters) {
+    let totalTx = Number(counters?.unicast_tx_bytes || 0);
+    let totalRx = Number(counters?.unicast_rx_bytes || 0);
+    if (Array.isArray(st?.peers)) {
+      let ptx = 0, prx = 0;
+      for (const p of st.peers) {
+        ptx += Number(p.telemetry?.tx_bytes || 0);
+        prx += Number(p.telemetry?.rx_bytes || 0);
+      }
+      totalTx = Math.max(totalTx, ptx);
+      totalRx = Math.max(totalRx, prx);
+    }
+    const now = Date.now();
+    let txBps = 0, rxBps = 0;
+    if (state.prevBytes && now > state.prevBytes.at) {
+      const dt = Math.max(0.5, (now - state.prevBytes.at) / 1000);
+      txBps = Math.max(0, (totalTx - state.prevBytes.tx) / dt);
+      rxBps = Math.max(0, (totalRx - state.prevBytes.rx) / dt);
+    }
+    state.prevBytes = { tx: totalTx, rx: totalRx, at: now };
+    state.peakTx = Math.max(state.peakTx, txBps);
+    state.peakRx = Math.max(state.peakRx, rxBps);
+
+    const txP = splitBytes(txBps);
+    const rxP = splitBytes(rxBps);
+    $("rateTxNum").textContent = txP.num;
+    $("rateTxUnit").textContent = txP.unit + "/s";
+    $("rateRxNum").textContent = rxP.num;
+    $("rateRxUnit").textContent = rxP.unit + "/s";
+    $("totalTx").textContent = "累计 " + fmtBytes(totalTx);
+    $("totalRx").textContent = "累计 " + fmtBytes(totalRx);
+    $("peakTx").textContent = "峰值 " + fmtBytes(state.peakTx) + "/s";
+    $("peakRx").textContent = "峰值 " + fmtBytes(state.peakRx) + "/s";
+    $("arrTx")?.classList.toggle("active", txBps > 32);
+    $("arrRx")?.classList.toggle("active", rxBps > 32);
+
+    state.txHist.push(txBps);
+    state.rxHist.push(rxBps);
+    if (state.txHist.length > 24) state.txHist.shift();
+    if (state.rxHist.length > 24) state.rxHist.shift();
+    animateSparklines();
+  }
+
+  function routeLabel(tel, nameMap) {
+    const m = tel?.route_mode || "unknown";
+    if (m === "direct") return { text: "零跳直连", cls: "good" };
+    if (m === "punched") return { text: "打洞直连", cls: "good" };
+    if (m === "relayed") {
+      const hops = tel.relay_hops || 1;
+      const via = Array.isArray(tel.relay_path) && tel.relay_path.length >= 3
+        ? tel.relay_path.slice(1, -1).map((id) => nameMap[id] || id.slice(0, 5)).join("→")
+        : (nameMap[tel.relay_via] || tel.relay_via || "节点");
+      return { text: tel.bypassed ? `绕堵 · ${via}` : `${hops}跳 · ${via}`, cls: "warn" };
+    }
+    if (m === "unreachable") return { text: "离线", cls: "" };
+    return { text: "连接中", cls: "" };
+  }
+
+  function renderRoutingControls(rcfg) {
+    if (!rcfg) return;
+    $("chkQuickRelay").checked = Boolean(rcfg.allow_relay);
+    if ($("chkAboutRelay")) $("chkAboutRelay").checked = Boolean(rcfg.allow_relay);
+    syncQuickToggleCard("cardQuickRelay", Boolean(rcfg.allow_relay), false);
+    const mode = !rcfg.allow_relay ? "direct" : (rcfg.auto_bypass_degraded ? "bypass" : "mesh");
+    setModeSlider(mode);
+    $("statMaxHops").textContent = String(rcfg.max_relay_hops || 2);
+    const rateTxt = rcfg.relay_rate_limit_kbps > 0 ? `${rcfg.relay_rate_limit_kbps} Kbps` : "不限速";
+    $("lblMeshGroupSub").textContent = `${rcfg.allow_relay ? `全互联直连 + ≤${rcfg.max_relay_hops}跳中继` : "纯零跳直连"} · ${rateTxt}`;
+    if ($("menuRoutingVal")) {
+      $("menuRoutingVal").textContent = `${rcfg.allow_relay ? `≤${rcfg.max_relay_hops} 跳` : "纯直连"} · ${rateTxt}`;
+    }
+
+    if (state.routingDirty) return;
+    $("chkAllowRelay").checked = Boolean(rcfg.allow_relay);
+    $("chkAutoBypass").checked = Boolean(rcfg.auto_bypass_degraded);
+    state.selectedHops = rcfg.max_relay_hops || 2;
+    document.querySelectorAll("#segMaxHops .tab-pill").forEach((b) => b.classList.toggle("active", Number(b.dataset.hops) === state.selectedHops));
+    const limOn = Number(rcfg.relay_rate_limit_kbps || 0) > 0;
+    $("chkEnableRateLimit").checked = limOn;
+    $("rateLimitBox").classList.toggle("hidden", !limOn);
+    if (limOn) $("inpRelayRateKbps").value = String(rcfg.relay_rate_limit_kbps);
+  }
+
+  function renderPeers(st) {
+    const peers = Array.isArray(st?.peers) ? st.peers : [];
+    const nameMap = {};
+    for (const p of peers) nameMap[p.id] = p.name || p.id;
+    const pathMap = {};
+    for (const pt of st?.path_tests || []) pathMap[pt.peer_id] = pt;
+
+    const directCnt = peers.filter((p) => ["direct", "punched"].includes(p.telemetry?.route_mode)).length;
+    const relayCnt = peers.filter((p) => p.telemetry?.route_mode === "relayed").length;
+    const onlineCnt = directCnt + relayCnt;
+    const offlineCnt = peers.length - onlineCnt;
+
+    $("navPeerCount").textContent = String(peers.length);
+    $("tabPeerNum").textContent = String(peers.length);
+    $("lblDirectCnt").textContent = String(directCnt);
+    $("lblRelayCnt").textContent = String(relayCnt);
+    $("lblGroupOnline").textContent = String(onlineCnt);
+    const ratio = peers.length > 0 ? Math.round((directCnt / peers.length) * 100) : 0;
+    $("meshRatioFill").style.width = `${ratio}%`;
+
+    const warnPill = $("lblGroupWarn");
+    if (offlineCnt > 0) {
+      warnPill.textContent = `${offlineCnt} 离线`;
+      warnPill.classList.remove("hidden");
+    } else {
+      warnPill.classList.add("hidden");
+    }
+
+    const hasConflict = peers.some((p) => p.telemetry?.vip_conflict);
+    const isHost = (st?.room?.role || state.userRole) === "host";
+    $("btnAutoVIP").classList.toggle("hidden", !(isHost && hasConflict && st?.running));
+
+    // Row 3 Card 3: Node Status Pills (show live peers if any, else IPv6/STUN probes)
+    const pillsHost = $("dashProbePills");
+    if (peers.length > 0) {
+      pillsHost.innerHTML = "";
+      peers.slice(0, 2).forEach((p) => {
+        const tel = p.telemetry || {};
+        const ok = ["direct", "punched", "relayed"].includes(tel.route_mode);
+        const rtt = tel.rtt_ms > 0 ? `${tel.rtt_ms.toFixed(0)} ms` : (ok ? "已连通" : "探测中");
+        const el = document.createElement("div");
+        el.className = "probe-pill";
+        el.innerHTML = `
+          <span class="pp-badge">${esc((p.name || p.id).slice(0, 1).toUpperCase())}<i class="pdot ${ok ? "ok" : "warn"}"></i></span>
+          <span class="tnum">${esc(p.name || p.id)} · ${esc(rtt)}</span>
+        `;
+        pillsHost.appendChild(el);
+      });
+    } else {
+      const pr = st?.self_probe || {};
+      const v6Txt = pr.outbound_ok ? `${Number(pr.outbound_rtt_ms || 0).toFixed(0)} ms` : (pr.has_global_v6 ? "就绪" : "无 IPv6");
+      const stunTxt = pr.port_preserved ? "端口保真" : (pr.outbound_ok ? "中继可用" : "待检测");
+      pillsHost.innerHTML = `
+        <div class="probe-pill"><span class="pp-badge">v6<i class="pdot ${pr.has_global_v6 ? "ok" : "warn"}"></i></span><span class="tnum">${esc(v6Txt)}</span></div>
+        <div class="probe-pill"><span class="pp-badge">ST<i class="pdot ${pr.port_preserved ? "ok" : "warn"}"></i></span><span class="tnum">${esc(stunTxt)}</span></div>
+      `;
+    }
+
+    // Row 4 Left Table: Live Peers
+    const tblHost = $("dashPeersTable");
+    if (peers.length === 0) {
+      tblHost.innerHTML = `<div class="empty-msg">尚未加入队友 · 点击右上蓝色按钮启动联机，复制本机加入码发给好友或直接粘贴好友的 v6e:// 加入码。</div>`;
+    } else {
+      const rowsHtml = peers.map((p) => {
+        const tel = p.telemetry || {};
+        const rl = routeLabel(tel, nameMap);
+        const rtt = tel.rtt_ms > 0 ? `${tel.rtt_ms.toFixed(1)} ms` : "-";
+        return `
+          <tr>
+            <td><span class="t-user"><span class="t-av">${esc((p.name || p.id).slice(0, 1).toUpperCase())}</span>${esc(p.name || p.id)}</span></td>
+            <td class="tnum"><button class="ip-copy-chip" data-copy-ip="${esc(p.vip || "")}" title="点击复制队友虚拟 IP">${esc(p.vip || "-")}</button></td>
+            <td><span class="micro-pill ${rl.cls}">${esc(rl.text)}</span></td>
+            <td class="tnum t-num">${esc(rtt)}</td>
+            <td class="tnum t-num">${esc(fmtBytes(tel.rx_bytes))} / ${esc(fmtBytes(tel.tx_bytes))}</td>
+            <td class="t-acts">
+              <button class="tiny-txt-btn" data-act="ping" data-id="${esc(p.id)}">测速</button>
+              &nbsp;<button class="tiny-txt-btn" data-act="punch" data-id="${esc(p.id)}">打洞</button>
+              &nbsp;<button class="tiny-txt-btn" data-act="remove" data-id="${esc(p.id)}">✕</button>
+            </td>
+          </tr>
+        `;
+      }).join("");
+      tblHost.innerHTML = `
+        <table class="clean-table">
+          <thead><tr><th>成员</th><th>虚拟 IP</th><th>出口路由</th><th class="t-num">延迟</th><th class="t-num">下载 / 上传</th><th class="t-acts">操作</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      `;
+    }
+
+    // View 2 Detailed Peer Cards
+    const grid = $("peerGrid");
+    if (peers.length === 0) {
+      grid.innerHTML = `<div class="empty-msg">暂无房间成员，请在「仪表盘」粘贴好友的 v6e:// 加入码。</div>`;
+      return;
+    }
+    grid.innerHTML = "";
+    for (const p of peers) {
+      const tel = p.telemetry || {};
+      const rl = routeLabel(tel, nameMap);
+      const pt = pathMap[p.id];
+      const card = document.createElement("div");
+      card.className = "pc-card";
+      card.innerHTML = `
+        <div class="sq-top">
+          <div>
+            <div class="set-t">${esc(p.name || p.id)} <span class="micro-pill">${p.role === "host" ? "房主" : "队友"}</span></div>
+            <div class="set-d tnum"><button class="ip-copy-chip" data-copy-ip="${esc(p.vip || "")}" title="点击复制虚拟 IP">${esc(p.vip || "-")}</button> · ${esc(tel.endpoint || p.v6 || "-")}</div>
+          </div>
+          <span class="micro-pill ${rl.cls}">${esc(rl.text)}</span>
+        </div>
+        <div class="pc-metrics mono">
+          <div><span class="hm-k">延迟</span><b>${tel.rtt_ms > 0 ? tel.rtt_ms.toFixed(1) + " ms" : "-"}</b></div>
+          <div><span class="hm-k">丢包</span><b>${Number(tel.loss_pct || 0).toFixed(0)}%</b></div>
+          <div><span class="hm-k">收发</span><b>${esc(fmtBytes(tel.rx_bytes))} / ${esc(fmtBytes(tel.tx_bytes))}</b></div>
+        </div>
+        ${tel.vip_conflict ? `<div class="pc-note">VIP 冲突 · 建议改为 <b class="mono">${esc(tel.suggested_vip || "待分配")}</b></div>` : ""}
+        ${pt ? `<div class="pc-note">${esc(pt.verdict)}</div>` : ""}
+        <div class="pc-acts">
+          <button class="pill-btn ghost xs" data-act="ping" data-id="${esc(p.id)}">测速</button>
+          <button class="pill-btn ghost xs" data-act="path" data-id="${esc(p.id)}">验证通路</button>
+          <button class="pill-btn ghost xs" data-act="punch" data-id="${esc(p.id)}">同步打洞</button>
+          <button class="pill-btn danger xs" data-act="remove" data-id="${esc(p.id)}">移除</button>
+        </div>
+      `;
+      grid.appendChild(card);
+    }
+  }
+
+  function renderDashEvents() {
+    const host = $("dashEventsTable");
+    if (!host) return;
+    const recent = state.logs.slice(-6).reverse();
+    $("tabEventNum").textContent = String(state.logs.length);
+    if (recent.length === 0) {
+      host.innerHTML = `<div class="empty-msg">暂无实时事件。</div>`;
+      return;
+    }
+    const rows = recent.map((r) => {
+      const d = r.ts ? new Date(r.ts) : new Date();
+      const ts = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+      return `<tr><td class="tnum">${esc(ts)}</td><td><span class="log-lv lv-${esc(r.level || "INFO")}">${esc(r.level || "INFO")}</span></td><td class="tnum">${esc(r.component || "core")}</td><td>${esc(r.msg || "")}</td></tr>`;
+    }).join("");
+    host.innerHTML = `<table class="clean-table"><thead><tr><th>时间</th><th>级别</th><th>模块</th><th>事件</th></tr></thead><tbody>${rows}</tbody></table>`;
+    positionTabSlider($("dashTableTabs"));
+  }
+
+  function renderTopologySVG(svg, st, interactive) {
+    if (!svg) return;
+    const nodes = Array.isArray(st?.topology?.nodes) ? st.topology.nodes : [];
+    const edges = Array.isArray(st?.topology?.edges) ? st.topology.edges : [];
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    const NS = "http://www.w3.org/2000/svg";
+    const mk = (tag, attrs = {}) => {
+      const el = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+      return el;
+    };
+    const vb = (svg.getAttribute("viewBox") || "0 0 640 360").split(" ").map(Number);
+    const cx = vb[2] / 2, cy = vb[3] / 2;
+    const rx = vb[2] * 0.30, ry = vb[3] * 0.32;
+
+    if (nodes.length === 0) {
+      const t = mk("text", { x: cx, y: cy, "text-anchor": "middle", fill: "var(--text-3)", "font-size": 12.5 });
+      t.textContent = "启动组网并加入队友后自动绘制网状拓扑";
+      svg.appendChild(t);
+      return;
+    }
+
+    const pos = {};
+    const selfNode = nodes.find((n) => n.is_self) || nodes[0];
+    const others = nodes.filter((n) => n.peer_id !== selfNode.peer_id);
+    pos[selfNode.peer_id] = { x: cx, y: cy };
+    others.forEach((n, idx) => {
+      const a = (Math.PI * 2 * idx) / Math.max(1, others.length) - Math.PI / 2;
+      pos[n.peer_id] = { x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry };
+    });
+
+    for (const e of edges) {
+      const a = pos[e.from], b = pos[e.to];
+      if (!a || !b) continue;
+      const line = mk("line", {
+        x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+        stroke: e.active && e.direct ? "var(--green)" : e.active ? "var(--amber)" : "var(--text-3)",
+        "stroke-width": e.active ? 2.2 : 1.1,
+        "stroke-opacity": e.active ? 0.85 : 0.3,
+      });
+      if (!e.active) line.setAttribute("stroke-dasharray", "3 4");
+      svg.appendChild(line);
+      if (interactive && e.rtt_ms > 0) {
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        svg.appendChild(mk("rect", { x: mx - 20, y: my - 9, width: 40, height: 17, rx: 8, fill: "var(--card)", stroke: "var(--hairline)" }));
+        const l = mk("text", { x: mx, y: my + 3, "text-anchor": "middle", fill: "var(--text-2)", "font-size": 10, class: "mono" });
+        l.textContent = `${e.rtt_ms.toFixed(0)}ms`;
+        svg.appendChild(l);
+      }
+    }
+
+    for (const n of others) {
+      if (n.route_mode === "relayed" && Array.isArray(n.relay_path) && n.relay_path.length >= 3) {
+        const pts = n.relay_path.map((id) => pos[id]).filter(Boolean);
+        if (pts.length >= 2) {
+          svg.appendChild(mk("polyline", {
+            points: pts.map((p) => `${p.x},${p.y}`).join(" "),
+            fill: "none", stroke: "var(--amber)", "stroke-width": 2.6, class: "topo-edge-relay",
+          }));
+        }
+      }
+    }
+
+    const r = interactive ? 20 : 15;
+    for (const n of nodes) {
+      const p = pos[n.peer_id];
+      if (!p) continue;
+      const g = mk("g", { class: "topo-node" });
+      const col = n.is_self ? "var(--blue)" : (["direct", "punched"].includes(n.route_mode) ? "var(--green)" : n.route_mode === "relayed" ? "var(--amber)" : "var(--text-3)");
+      g.appendChild(mk("circle", { cx: p.x, cy: p.y, r, fill: "var(--card)", stroke: col, "stroke-width": 2.6 }));
+      const txt = mk("text", { x: p.x, y: p.y + 4, "text-anchor": "middle", fill: "var(--text)", "font-size": interactive ? 11 : 9.5, "font-weight": 700 });
+      txt.textContent = (n.name || n.peer_id).slice(0, 5);
+      g.appendChild(txt);
+      if (interactive) {
+        const sub = mk("text", { x: p.x, y: p.y + 33, "text-anchor": "middle", fill: "var(--text-3)", "font-size": 10, class: "mono" });
+        sub.textContent = n.vip || "";
+        g.appendChild(sub);
+        g.addEventListener("click", () => {
+          state.selectedTopoPeer = n.peer_id;
+          renderTopoInspector(n);
         });
-        showToast("纯 IPv6 虚拟局域网已启动");
       }
-      await refreshStatus();
-    } catch (err) {
-      showToast("操作失败: " + err.message, true);
-      if (/wintun|administrator|access is denied|管理员|演练模式/i.test(err.message || "")) {
-        $("nonAdminNotice").classList.remove("hidden");
+      svg.appendChild(g);
+    }
+    if (interactive) {
+      const active = nodes.find((n) => n.peer_id === state.selectedTopoPeer) || selfNode;
+      if (active) renderTopoInspector(active);
+    }
+  }
+
+  function renderTopoInspector(n) {
+    const body = $("topoInspectorBody");
+    if (!body || !n) return;
+    const pathText = Array.isArray(n.relay_path) && n.relay_path.length >= 2 ? n.relay_path.join(" → ") : (n.is_self ? "本机节点" : "直连 / 探测中");
+    body.innerHTML = `
+      <div><b>${esc(n.name || n.peer_id)}</b> ${n.is_self ? "(本机)" : ""}</div>
+      <div class="mono">VIP: ${esc(n.vip || "-")}</div>
+      <div>模式: <b>${esc(n.route_mode || "-")}</b> · 跳数: <b>${esc(n.relay_hops || 0)}</b></div>
+      <div class="mono">路径: ${esc(pathText)}</div>
+      <div class="mono">RTT: ${n.rtt_ms > 0 ? n.rtt_ms.toFixed(1) + " ms" : "-"} · 丢包: ${Number(n.loss_pct || 0).toFixed(0)}%</div>
+    `;
+  }
+
+  function renderMatrix(st) {
+    const wrap = $("matrixWrap");
+    const rows = Array.isArray(st?.matrix) ? st.matrix : [];
+    if (rows.length === 0) {
+      wrap.innerHTML = `<div class="empty-msg">连接至少 1 位队友后点击右上角「运行全网互测」生成矩阵。</div>`;
+      return;
+    }
+    const ids = new Map();
+    for (const r of rows) {
+      ids.set(r.from, r.from_name || r.from);
+      for (const c of r.rows || []) ids.set(c.to, c.to_name || c.to);
+    }
+    const cols = Array.from(ids.entries());
+    const rowByFrom = new Map(rows.map((r) => [r.from, r]));
+    let html = `<table class="matrix-table mono"><thead><tr><th>源 \\ 目标</th>${cols.map(([, nm]) => `<th>${esc(nm)}</th>`).join("")}</tr></thead><tbody>`;
+    for (const [fid, fname] of cols) {
+      const cellMap = new Map((rowByFrom.get(fid)?.rows || []).map((c) => [c.to, c]));
+      html += `<tr><th>${esc(fname)}</th>`;
+      for (const [tid] of cols) {
+        if (fid === tid) html += `<td class="matrix-cell mc-self">—</td>`;
+        else {
+          const c = cellMap.get(tid);
+          if (!c) html += `<td class="matrix-cell mc-self">待测</td>`;
+          else if (!c.ok) html += `<td class="matrix-cell mc-bad">${c.reason === "not_in_table" ? "未互加" : "丢包"}</td>`;
+          else {
+            const cls = c.rtt_ms < 45 ? "mc-good" : c.rtt_ms < 100 ? "mc-mid" : "mc-slow";
+            html += `<td class="matrix-cell ${cls}" title="丢包 ${c.loss_pct.toFixed(0)}% · ${esc(c.route_mode)}">${c.rtt_ms.toFixed(0)}ms</td>`;
+          }
+        }
       }
-    } finally {
-      state.busyEngine = false;
-      btn.disabled = false;
-      if (state.status) renderStatus({ status: state.status, counters: state.counters, test_server: state.testServer });
+      html += `</tr>`;
     }
-  });
+    html += `</tbody></table>`;
+    wrap.innerHTML = html;
+  }
 
-  // Copy local join code
-  $("btnCopyCode").addEventListener("click", async () => {
-    const val = $("txtJoinCode").value.trim();
-    if (!val) return showToast("请先启动联机以生成加入码", true);
-    const ok = await copyText(val, "已复制 v6e:// 加入码，可直接粘贴发给好友");
-    if (ok) {
-      const lbl = $("btnCopyLabel");
-      lbl.textContent = "已复制 ✓";
-      clearTimeout(lbl._t);
-      lbl._t = setTimeout(() => {
-        lbl.textContent = "复制加入码";
-      }, 1800);
-    }
-  });
-
-  // Add remote peer
-  const submitJoinCode = async () => {
-    const inp = $("inpJoinCode");
-    const code = inp.value.trim();
-    if (!code) return showToast("请先粘贴好友的 v6e:// 加入码", true);
-    try {
-      const res = await api("/api/peers/add", {
-        method: "POST",
-        body: JSON.stringify({ join_code: code }),
+  function renderGames() {
+    const grid = $("gameGrid");
+    if (!grid) return;
+    const activeID = state.status?.active_game?.id || state.status?.room?.active_game_id || "generic_lan";
+    $("statGameCount").textContent = String(state.games.length || 5);
+    grid.innerHTML = "";
+    for (const g of state.games) {
+      const btn = document.createElement("button");
+      btn.className = "game-tile" + (g.id === activeID ? " active" : "");
+      btn.innerHTML = `
+        <span class="g-icon">${esc(GAME_BADGES[g.id] || "LAN")}</span>
+        <div>
+          <div class="g-name">${esc(g.name)}</div>
+          <div class="g-desc">${esc(g.version_hint || g.pre_launch_hint || "")}</div>
+        </div>
+      `;
+      btn.addEventListener("click", async () => {
+        try {
+          await api("/api/game", { method: "POST", body: JSON.stringify({ game_id: g.id }) });
+          toast(`已切换游戏规则：${g.name}`, "ok");
+          await refreshStatus();
+        } catch (err) { toast(err.message, "err"); }
       });
-      inp.value = "";
-      await refreshStatus();
-      const name = res.peer && (res.peer.name || res.peer.vip);
-      if (res.warning) {
-        showToast(res.warning, false);
-      } else {
-        showToast(`已添加队友 ${name || ""}，正在同步打洞`);
+      grid.appendChild(btn);
+    }
+    const gen = state.games.find((g) => g.id === "generic_lan");
+    if (gen) {
+      $("chkGenericAll").checked = Boolean(gen.broadcast_all_ports);
+      if (Array.isArray(gen.discovery_ports) && gen.discovery_ports.length > 0 && !$("inpGenericPorts").value) {
+        $("inpGenericPorts").value = gen.discovery_ports.map((p) => (p.start === p.end ? String(p.start) : `${p.start}-${p.end}`)).join(", ");
       }
-    } catch (err) {
-      showToast("加入码无效或添加失败: " + err.message, true);
     }
-  };
-  $("btnAddPeer").addEventListener("click", submitJoinCode);
-  $("inpJoinCode").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      submitJoinCode();
-    }
-  });
+  }
 
-  // Ping All peers & Mesh operations
-  $("btnPingAllLobby").addEventListener("click", () => runPingAll($("btnPingAllLobby")));
-  $("btnLabPingAll").addEventListener("click", () => runPingAll($("btnLabPingAll")));
-  $("btnRunMatrix").addEventListener("click", () => runMatrixTest($("btnRunMatrix")));
-  $("btnPathTestAll").addEventListener("click", () => runPathTestAll($("btnPathTestAll")));
-  $("btnAutoVIP").addEventListener("click", () => runAutoVIP($("btnAutoVIP")));
-  $("btnApplyVIPSuggest").addEventListener("click", () =>
-    withButtonBusy($("btnApplyVIPSuggest"), "应用中...", async () => {
+  function renderLogs() {
+    const host = $("logStream");
+    if (!host) return;
+    const q = state.logSearch.toLowerCase();
+    const list = state.logs.filter((r) => {
+      if (state.logLevel !== "ALL" && r.level !== state.logLevel) return false;
+      if (state.logComp && r.component !== state.logComp) return false;
+      if (q && !`${r.component || ""} ${r.msg || ""} ${JSON.stringify(r.attrs || {})}`.toLowerCase().includes(q)) return false;
+      return true;
+    }).slice(-180).reverse();
+
+    host.innerHTML = "";
+    if (list.length === 0) {
+      host.innerHTML = `<div class="empty-msg">暂无匹配的日志记录</div>`;
+      return;
+    }
+    for (const r of list) {
+      const row = document.createElement("div");
+      row.className = "log-row";
+      const d = r.ts ? new Date(r.ts) : new Date();
+      const ts = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+      const attrs = r.attrs && Object.keys(r.attrs).length > 0
+        ? Object.entries(r.attrs).map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join(" ")
+        : "";
+      row.innerHTML = `
+        <span class="log-ts">${esc(ts)}</span>
+        <span class="log-lv lv-${esc(r.level || "INFO")}">${esc(r.level || "INFO")}</span>
+        <span class="log-comp">${esc(r.component || "core")}</span>
+        <span class="log-msg">${esc(r.msg || "")}${attrs ? `<span class="log-attrs">${esc(attrs)}</span>` : ""}</span>
+      `;
+      host.appendChild(row);
+    }
+  }
+
+  function applySnapshot(snap) {
+    if (!snap) return;
+    if (snap.status) state.status = snap.status;
+    if (snap.counters) state.counters = snap.counters;
+    if (snap.test_server) state.testServer = snap.test_server;
+
+    const st = state.status;
+    if (!st) return;
+    hydrateConfigOnce(st);
+
+    const running = Boolean(st.running);
+    const probe = st.self_probe || {};
+    const fw = st.firewall || {};
+
+    // Hero Card
+    const heroCard = $("heroCard");
+    const statePill = $("heroStatePill");
+    if (heroCard) {
+      heroCard.classList.toggle("running", running);
+      if (running) heroCard.classList.remove("starting");
+    }
+    statePill?.classList.toggle("running", running);
+    if (running) statePill?.classList.remove("starting");
+    if (!heroCard?.classList.contains("starting")) {
+      $("heroStateText").textContent = running ? "运行中" : "待机";
+    }
+    $("heroUptime").textContent = running ? fmtDuration(st.started_at) : "00:00:00";
+
+    const vip = running ? (st.room?.local_vip || $("inpLocalVIP").value) : ($("inpLocalVIP").value || "10.66.0.1");
+    $("heroMainIP").textContent = vip;
+    $("lblQuickVIP").textContent = vip;
+    $("heroCarrierCode").textContent = carrierShortCode(probe.carrier_hint);
+    $("heroCarrierName").textContent = probe.carrier_hint || "IPv6 网络";
+    $("heroStableV6").textContent = probe.stable_v6 || "未检测到";
+    $("heroStableV6").title = probe.stable_v6 || "";
+
+    const qTag = $("heroQualityTag");
+    if (probe.port_preserved) { qTag.textContent = "质量 优"; qTag.className = "micro-pill good"; }
+    else if (probe.outbound_ok) { qTag.textContent = "中继就绪"; qTag.className = "micro-pill warn"; }
+    else { qTag.textContent = "待检测"; qTag.className = "micro-pill"; }
+
+    // Top-right status check indicator
+    const hasConflict = Boolean(probe.conflicts?.has_tun_conflict);
+    $("btnProbe").classList.toggle("warn", hasConflict || !probe.has_global_v6);
+    $("conflictNotice").classList.toggle("hidden", !hasConflict);
+    if (hasConflict) {
+      $("conflictSummary").textContent = (probe.conflicts.recommendations || [])[0] || `检测到 ${probe.conflicts.proxy_name || "代理"} 低跃点冲突`;
+    }
+    syncDryRunUI(st);
+
+    const sugg = st.vip_suggest;
+    $("vipSuggestNotice").classList.toggle("hidden", !sugg);
+    if (sugg) $("vipSuggestText").textContent = `房主「${sugg.from_name || sugg.from_peer_id}」建议本机改用虚拟 IP ${sugg.suggested_vip}`;
+    renderGameMismatch(st);
+
+    // Row 2, Row 3 & Tools Menu Live Summaries
+    $("lblRelayPortSub").textContent = st.room?.listen_port ? `UDP ${st.room.listen_port}` : "UDP 随机端口";
+    $("lblActiveGame").textContent = st.active_game?.name || "通用局域网模式";
+    $("lblActiveGameSub").textContent = `MTU ${st.nic?.mtu || 1500} · ${st.active_bridge || st.room?.bridge_mode || "auto"}`;
+    const fwCnt = (fw.active_rules || []).length;
+    $("statFwRules").textContent = String(fwCnt);
+    if ($("drawerFwCount")) $("drawerFwCount").textContent = `${fwCnt} 条`;
+    if ($("menuNetworkVal")) {
+      const isDry = Boolean(st?.running ? st?.room?.dry_run : $("inpDryRun").checked);
+      $("menuNetworkVal").textContent = `${vip} · ${isDry ? "Dry-Run" : "WinTun"}`;
+    }
+    if ($("menuDiagVal")) {
+      $("menuDiagVal").textContent = probe.port_preserved ? "IPv6 优" : (probe.has_global_v6 ? "IPv6 就绪" : "一键核验");
+    }
+    $("txtJoinCode").value = st.local_join_code || "";
+
+    renderRoutingControls(st.routing);
+    updateSpeeds(st, state.counters);
+    renderPeers(st);
+    renderGames();
+    renderDashEvents();
+    positionTabSlider($("dashTableTabs"));
+
+    if (state.view === "dashboard" && state.dashTab === "topo") {
+      renderTopologySVG($("miniTopologySvg"), st, false);
+    }
+    if (state.view === "peers") {
+      if (state.peersSub === "topo") renderTopologySVG($("topologySvg"), st, true);
+      if (state.peersSub === "matrix") renderMatrix(st);
+    }
+
+    const ts = state.testServer;
+    if (ts) {
+      $("btnToggleTestSrv").textContent = ts.running ? "停止测试服务" : "启动测试服务";
+      $("lblTestSrvStatus").textContent = ts.running ? `监听中：[${ts.listen_v6}]:${ts.port}` : "测试服务未运行";
+      $("testSrvCmdRow").classList.toggle("hidden", !ts.running);
+      if (ts.running) $("txtTestSrvCmd").value = ts.tnc_command || "";
+    }
+  }
+
+  async function saveRoutingNow(patch = {}) {
+    const cur = state.status?.routing || { allow_relay: true, auto_bypass_degraded: false, max_relay_hops: 2, relay_rate_limit_kbps: 0 };
+    const payload = { ...cur, ...patch };
+    const res = await api("/api/routing/config", { method: "POST", body: JSON.stringify(payload) });
+    state.routingDirty = false;
+    return res.routing;
+  }
+
+  async function refreshStatus() {
+    try { applySnapshot(await api("/api/status")); } catch (_) {}
+  }
+  async function loadGames() {
+    try {
+      const data = await api("/api/games");
+      state.games = data.games || [];
+      renderGames();
+    } catch (_) {}
+  }
+  async function loadLogs() {
+    try {
+      const data = await api("/api/logs?limit=250");
+      state.logs = data.events || [];
+      renderDashEvents();
+      if (state.view === "logs") renderLogs();
+    } catch (_) {}
+  }
+
+  function connectSSE() {
+    const es = new EventSource("/api/events");
+    es.addEventListener("status", (ev) => { try { applySnapshot(JSON.parse(ev.data)); } catch (_) {} });
+    es.addEventListener("log", (ev) => {
       try {
-        const res = await api("/api/mesh/apply-vip", { method: "POST", body: "{}" });
-        const nextVip = res?.status?.room?.local_vip;
-        const nextRole = res?.status?.room?.role;
-        if (nextVip) {
-          state.config.localVip = nextVip;
-          state.config.customVip = true;
+        state.logs.push(JSON.parse(ev.data));
+        if (state.logs.length > 400) state.logs.shift();
+        renderDashEvents();
+        if (state.view === "logs") renderLogs();
+      } catch (_) {}
+    });
+    es.addEventListener("ui_focus", () => { window.focus(); });
+  }
+
+  async function handlePeerAction(btn) {
+    const act = btn.dataset.act, id = btn.dataset.id;
+    btn.disabled = true;
+    try {
+      if (act === "ping") {
+        const res = await api("/api/peers/ping", { method: "POST", body: JSON.stringify({ peer_id: id, count: 4 }) });
+        toast(res.report?.verdict || "测速完成", res.report?.received > 0 ? "ok" : "warn");
+      } else if (act === "path") {
+        const res = await api("/api/mesh/path-test", { method: "POST", body: JSON.stringify({ peer_id: id, attempts: 3 }) });
+        toast(res.result?.verdict || "验证完成", res.result?.ok ? "ok" : "warn");
+      } else if (act === "punch") {
+        await api("/api/peers/punch", { method: "POST", body: JSON.stringify({ peer_id: id }) });
+        toast("已发送双向同步打洞脉冲", "info");
+      } else if (act === "remove") {
+        await api("/api/peers/remove", { method: "POST", body: JSON.stringify({ peer_id: id }) });
+        toast("已移除队友", "info");
+      }
+      await refreshStatus();
+    } catch (err) { toast(err.message, "err"); }
+    finally { btn.disabled = false; }
+  }
+
+  function bindEvents() {
+    $("btnToggleSidebar").addEventListener("click", () => {
+      $("appShell").classList.toggle("collapsed");
+      setTimeout(syncAllTabSliders, 260);
+    });
+    document.querySelectorAll(".nav-btn").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
+    document.querySelectorAll("#dashTableTabs .tab-pill").forEach((b) => b.addEventListener("click", () => switchDashTab(b.dataset.tab)));
+    document.querySelectorAll("#peersSubTabs .tab-pill").forEach((b) => b.addEventListener("click", () => switchPeersSub(b.dataset.sub)));
+    $("cardJumpGames").addEventListener("click", () => switchView("games"));
+    $("cardJumpPeers").addEventListener("click", () => switchView("peers"));
+    $("btnJumpTools").addEventListener("click", () => switchView("tools"));
+    $("groupMainTile")?.addEventListener("click", () => {
+      switchView("tools");
+      requestAnimationFrame(() => openDrawer("routing"));
+    });
+    $("btnThemeToggle").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+
+    // Tools Grouped Menu -> Silky Right Slide-Over Drawers & About Sub-page
+    document.querySelectorAll("[data-drawer]").forEach((btn) => {
+      btn.addEventListener("click", () => openDrawer(btn.dataset.drawer));
+    });
+    $("btnCloseDrawer")?.addEventListener("click", closeDrawer);
+    $("drawerScrim")?.addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && state.activeDrawer) closeDrawer();
+    });
+    $("btnDrawerAct")?.addEventListener("click", async () => {
+      const act = $("btnDrawerAct").dataset.drawerAct;
+      if (act === "preflight") $("btnRunPreflight")?.click();
+    });
+    document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+      btn.addEventListener("click", () => applyTheme(btn.dataset.themePick));
+    });
+    $("btnOpenAbout")?.addEventListener("click", () => switchView("about"));
+    $("btnHeaderBack")?.addEventListener("click", () => switchView("tools"));
+
+    // About Sub-Page Actions
+    $("btnAboutProbe")?.addEventListener("click", async () => {
+      const btn = $("btnAboutProbe");
+      btn.classList.add("spinning");
+      try {
+        await api("/api/probe", { method: "POST", body: JSON.stringify({ port: Number($("inpListenPort").value || 0) }) });
+        await refreshStatus();
+        const pr = state.status?.self_probe || {};
+        toast(pr.port_preserved ? "环境检测完成：公网 IPv6 与端口保真正常" : (pr.has_global_v6 ? "环境检测完成：公网 IPv6 可用" : "未检测到公网 IPv6"), pr.has_global_v6 ? "ok" : "warn");
+      } catch (err) { toast(err.message, "err"); }
+      finally { btn.classList.remove("spinning"); }
+    });
+    $("chkAboutRelay")?.addEventListener("change", async () => {
+      const on = $("chkAboutRelay").checked;
+      try {
+        await saveRoutingNow({ allow_relay: on });
+        toast(on ? "已开启同房队友加密中转" : "已关闭中转（仅直连）", "ok");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+    $("btnAboutCopyArch")?.addEventListener("click", () => {
+      copyText("v6_4Each v2.0.0 (MIT) · 纯 Go 零 CGo 去中心化 IPv6 多跳 Mesh 局域网联机引擎", $("btnAboutCopyArch"), "项目信息");
+    });
+    $("btnAboutExportDiag")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/diag/export", { method: "POST" });
+        toast(`诊断包已导出：${res.path}`, "ok");
+      } catch (err) { toast(err.message, "err"); }
+    });
+
+    // Hero Scalloped Start/Stop CTA
+    $("btnToggleEngine").addEventListener("click", async () => {
+      const btn = $("btnToggleEngine");
+      const heroCard = $("heroCard");
+      const statePill = $("heroStatePill");
+      const wasRunning = Boolean(state.status?.running);
+      btn.disabled = true;
+      try {
+        if (wasRunning) {
+          heroCard?.classList.remove("running", "starting");
+          statePill?.classList.remove("running", "starting");
+          $("heroStateText").textContent = "待机";
+          await api("/api/stop", { method: "POST" });
+          toast("已停止联机", "info");
+        } else {
+          pulseClass($("heroRipple"), "fire", 820);
+          heroCard?.classList.add("starting");
+          statePill?.classList.add("starting");
+          $("heroStateText").textContent = "启动中";
+          const res = await api("/api/start", { method: "POST", body: JSON.stringify(currentRoomPayload()) });
+          heroCard?.classList.remove("starting");
+          statePill?.classList.remove("starting");
+          if (res.status) applySnapshot({ status: res.status, counters: state.counters, test_server: state.testServer });
+          toast("去中心化 Mesh 已启动", "ok");
         }
-        if (nextRole) {
-          state.config.role = nextRole;
-        }
-        saveConfig();
-        showToast("已切换为房主建议虚拟 IP 并完成自通告");
         await refreshStatus();
       } catch (err) {
-        showToast("应用失败: " + err.message, true);
+        heroCard?.classList.remove("starting");
+        statePill?.classList.remove("starting");
+        if (!state.status?.running) $("heroStateText").textContent = "待机";
+        toast("操作失败: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
       }
-    })
-  );
-  $("btnSyncHostGame")?.addEventListener("click", () =>
-    withButtonBusy($("btnSyncHostGame"), "同步中...", async () => {
-      const targetId = state.mismatchTargetGame;
-      if (!targetId) return;
-      const g = (state.games || []).find((x) => x.id === targetId) || { id: targetId, name: gameTitle(targetId) };
-      await selectGame(g);
-    })
-  );
-  $("btnDismissVIPSuggest").addEventListener("click", async () => {
-    try {
-      await api("/api/mesh/dismiss-vip", { method: "POST", body: "{}" });
-    } catch (err) {
-      showToast("忽略建议失败: " + err.message, true);
-    }
-    await refreshStatus();
-  });
-
-  // Connectivity Lab: Preflight Auto Check
-  $("btnRunPreflight").addEventListener("click", async () => {
-    const btn = $("btnRunPreflight");
-    btn.disabled = true;
-    btn.textContent = "探测中...";
-    try {
-      const data = await api("/api/preflight", { method: "POST" });
-      renderPreflightResult(data);
-      await refreshStatus();
-      showToast(data.overall_ready ? "前置体检全项就绪" : "前置体检完成，请查看注意点");
-    } catch (err) {
-      showToast("前置体检失败: " + err.message, true);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "运行前置全项自检";
-    }
-  });
-
-  // Connectivity Lab: Test Server start/stop
-  $("chkTestSrvLoopback").addEventListener("change", () => {
-    $("chkTestSrvLoopback").dataset.touched = "1";
-  });
-
-  $("btnToggleTestSrv").addEventListener("click", async () => {
-    if (state.busyTestSrv) return;
-    state.busyTestSrv = true;
-    const btn = $("btnToggleTestSrv");
-    btn.disabled = true;
-    try {
-      if (state.testServer && state.testServer.running) {
-        const res = await api("/api/testserver/stop", { method: "POST" });
-        state.testServer = res.test_server;
-        showToast("已关闭 IPv6 测试服务");
-      } else {
-        const portVal = parseInt($("inpTestSrvPort").value, 10) || 0;
-        const res = await api("/api/testserver/start", {
-          method: "POST",
-          body: JSON.stringify({
-            port: portVal,
-            bind_vip: $("chkTestSrvVIP").checked,
-            loopback: $("chkTestSrvLoopback").checked,
-          }),
-        });
-        state.testServer = res.test_server;
-        showToast(`测试服务已开启，监听 :${res.test_server.port}`);
-      }
-      renderTestServer(state.testServer);
-    } catch (err) {
-      showToast("操作测试服务失败: " + err.message, true);
-    } finally {
-      state.busyTestSrv = false;
-      btn.disabled = false;
-      if (state.testServer) renderTestServer(state.testServer);
-    }
-  });
-
-  $("btnCopyTestEndpoint").addEventListener("click", () => {
-    if (!state.testServer || !state.testServer.running) return;
-    const ep = `[${state.testServer.listen_v6}]:${state.testServer.port}`;
-    copyText(ep, `已复制测试地址: ${ep}`);
-  });
-
-  $("btnCopyTNC").addEventListener("click", () => {
-    const cmd = $("tsTNCCommand").textContent.trim();
-    if (cmd && cmd !== "--") copyText(cmd, "已复制 PowerShell Test-NetConnection 命令");
-  });
-
-  $("btnFillSelfTest").addEventListener("click", () => {
-    if (!state.testServer || !state.testServer.running) return;
-    $("inpProbeTarget").value = `[${state.testServer.listen_v6}]:${state.testServer.port}`;
-  });
-
-  // Connectivity Lab: Remote Endpoint Probe
-  const submitRemoteProbe = async () => {
-    const target = $("inpProbeTarget").value.trim();
-    if (!target) return showToast("请输入对方测试地址，格式如 [2408:...]:38800", true);
-    const btn = $("btnRunRemoteProbe");
-    btn.disabled = true;
-    btn.textContent = "探测中...";
-    try {
-      const res = await api("/api/testserver/probe", {
-        method: "POST",
-        body: JSON.stringify({
-          target,
-          count: Number($("selProbeCount").value) || 6,
-        }),
-      });
-      if (res.report) {
-        renderRemoteProbeResult(res.report);
-      }
-      await refreshStatus();
-    } catch (err) {
-      showToast("探测失败: " + err.message, true);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "发起探测";
-    }
-  };
-  $("btnRunRemoteProbe").addEventListener("click", submitRemoteProbe);
-  $("inpProbeTarget").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      submitRemoteProbe();
-    }
-  });
-
-  // Packet Tap controls
-  const syncTapSettings = async () => {
-    try {
-      await api("/api/tap", {
-        method: "POST",
-        body: JSON.stringify({
-          enabled: $("chkTapEnabled").checked,
-          hex: $("chkTapHex").checked,
-        }),
-      });
-      showToast("已更新发现包抓包透视选项");
-    } catch (err) {
-      showToast("设置抓包失败: " + err.message, true);
-    }
-  };
-  $("chkTapEnabled").addEventListener("change", syncTapSettings);
-  $("chkTapHex").addEventListener("change", syncTapSettings);
-
-  // Logs filter / search / clear
-  document.querySelectorAll("#logLevelGroup .filter-chip").forEach((c) => {
-    c.addEventListener("click", () => {
-      document.querySelectorAll("#logLevelGroup .filter-chip").forEach((x) => x.classList.remove("active"));
-      c.classList.add("active");
-      state.levelFilter = c.dataset.level;
-      renderLogs();
     });
+
+    // Row 2 Mode Pills (智能网状 / 拥堵绕行 / 纯直连) with Spring-Gliding Blue Capsule
+    document.querySelectorAll("#modePills .mode-pill").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const m = b.dataset.mode;
+        setModeSlider(m);
+        try {
+          if (m === "mesh") await saveRoutingNow({ allow_relay: true, auto_bypass_degraded: false });
+          else if (m === "bypass") await saveRoutingNow({ allow_relay: true, auto_bypass_degraded: true });
+          else await saveRoutingNow({ allow_relay: false, auto_bypass_degraded: false });
+          toast(`路由模式已切换：${b.textContent.trim()}`, "ok");
+          await refreshStatus();
+        } catch (err) { toast(err.message, "err"); }
+      });
+    });
+
+    // Row 2 Quick Relay Switch
+    $("chkQuickRelay").addEventListener("change", async () => {
+      const on = $("chkQuickRelay").checked;
+      syncQuickToggleCard("cardQuickRelay", on, true);
+      try {
+        await saveRoutingNow({ allow_relay: on });
+        toast(on ? "已开启队友中转" : "已关闭中转（仅直连）", "ok");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+
+    // Row 2 Quick Virtual NIC Switch (ON = real WinTun, OFF = Dry-Run)
+    $("chkQuickVNIC").addEventListener("change", async () => {
+      const useReal = $("chkQuickVNIC").checked;
+      $("inpDryRun").checked = !useReal;
+      state.dryRunPref = useReal ? "0" : "1";
+      localStorage.setItem("v6_dry_run", state.dryRunPref);
+      syncDryRunUI(state.status, true);
+      if (state.status?.running) await restartEngineWithCurrentConfig();
+      else toast(useReal ? "已切回 WinTun 真实网卡" : "已切换至演练模式 (Dry-Run)", "info");
+    });
+
+    // Row 3 Card 1 Role Switch & One-Click Copy (Virtual IP + Public IPv6 + Large v6e:// Code)
+    $("chkHostRole").addEventListener("change", () => setRoleUI($("chkHostRole").checked ? "host" : "peer", true));
+
+    const doCopyVIP = async (triggerEl) => {
+      const vip = ($("heroMainIP").textContent || $("inpLocalVIP").value || "").trim();
+      await copyText(vip, triggerEl, "虚拟 IP");
+    };
+    $("btnCopyHeroVIP")?.addEventListener("click", () => doCopyVIP($("btnCopyHeroVIP")));
+    $("btnCopyVIP")?.addEventListener("click", () => doCopyVIP($("btnCopyVIP")));
+    $("lblQuickVIP")?.addEventListener("click", () => {
+      doCopyVIP($("btnCopyVIP"));
+      pulseClass($("lblQuickVIP"), "copied", 1200);
+    });
+    $("heroStableV6")?.addEventListener("click", () => {
+      const v6 = state.status?.self_probe?.stable_v6 || "";
+      copyText(v6, $("heroStableV6"), "公网 IPv6");
+    });
+
+    const doCopyJoinCode = async () => {
+      const code = $("txtJoinCode").value.trim();
+      if (!code) return toast("请先点击上方蓝色按钮启动组网，生成 v6e:// 加入码", "warn");
+      const btn = $("btnCopyJoinCode");
+      const ok = await copyText(code, btn, "v6e:// 加入码");
+      if (ok && $("lblCopyJoinBtn")) {
+        $("lblCopyJoinBtn").textContent = "已复制";
+        setTimeout(() => {
+          if ($("lblCopyJoinBtn")) $("lblCopyJoinBtn").textContent = "一键复制";
+        }, 1600);
+      }
+    };
+    $("btnCopyJoinCode")?.addEventListener("click", doCopyJoinCode);
+    $("btnCopyCodeLink")?.addEventListener("click", doCopyJoinCode);
+    $("txtJoinCode")?.addEventListener("click", () => {
+      const el = $("txtJoinCode");
+      if (!el.value.trim()) return toast("请先启动组网生成 v6e:// 加入码", "warn");
+      el.select();
+      doCopyJoinCode();
+    });
+
+    // Quick Add Peer
+    const doAddPeer = async () => {
+      const code = $("inpPeerCode").value.trim();
+      if (!code) return toast("请粘贴好友发来的 v6e:// 加入码", "warn");
+      try {
+        const res = await api("/api/peers/add", { method: "POST", body: JSON.stringify({ join_code: code }) });
+        $("inpPeerCode").value = "";
+        toast(res.warning || `已加入队友：${res.peer?.name || res.peer?.id || ""}`, res.warning ? "warn" : "ok");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    };
+    $("btnAddPeer").addEventListener("click", doAddPeer);
+    $("inpPeerCode").addEventListener("keydown", (e) => { if (e.key === "Enter") doAddPeer(); });
+
+    // Delegated peer actions & one-click teammate IP copy
+    ["dashPeersTable", "peerGrid"].forEach((id) => {
+      $(id).addEventListener("click", (e) => {
+        const ipBtn = e.target.closest("button[data-copy-ip]");
+        if (ipBtn) {
+          copyText(ipBtn.dataset.copyIp, ipBtn, "队友虚拟 IP");
+          return;
+        }
+        const btn = e.target.closest("button[data-act]");
+        if (btn) handlePeerAction(btn);
+      });
+    });
+
+    $("btnPingAll").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/peers/ping", { method: "POST", body: JSON.stringify({ peer_id: "all", count: 4 }) });
+        const ok = (res.results || []).filter((r) => r.received > 0).length;
+        toast(`全员测速：${ok}/${(res.results || []).length} 位互通正常`, ok > 0 ? "ok" : "warn");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+    $("btnPathTestAll").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/mesh/path-test", { method: "POST", body: JSON.stringify({ peer_id: "all", attempts: 3 }) });
+        const ok = (res.results || []).filter((r) => r.ok).length;
+        toast(`游戏通路验证：${ok}/${(res.results || []).length} 位正常`, ok > 0 ? "ok" : "warn");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+    $("btnAutoVIP").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/mesh/auto-vip", { method: "POST" });
+        toast(`已向 ${(res.plan || []).length} 位冲突队友推送新地址建议`, "ok");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+
+    // Notices
+    $("btnExitDryRun").addEventListener("click", async () => {
+      $("inpDryRun").checked = false;
+      state.dryRunPref = "0";
+      localStorage.setItem("v6_dry_run", "0");
+      syncDryRunUI(state.status);
+      if (state.status?.running) await restartEngineWithCurrentConfig();
+      else toast("已切回真实 WinTun 网卡", "ok");
+    });
+    $("btnFixConflict").addEventListener("click", async () => {
+      $("selBridgeMode").value = "sendto_redirect";
+      if (state.status?.running) await restartEngineWithCurrentConfig();
+      else toast("已切换广播桥接为 sendto_redirect", "ok");
+    });
+    $("btnApplyVIPSuggest").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/mesh/apply-vip", { method: "POST" });
+        if (res.status?.room?.local_vip) {
+          $("inpLocalVIP").value = res.status.room.local_vip;
+          setRoleUI("peer", false);
+        }
+        toast("已采纳推荐虚拟 IP 并重启", "ok");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+    $("btnDismissVIPSuggest").addEventListener("click", async () => {
+      await api("/api/mesh/dismiss-vip", { method: "POST" }).catch(() => {});
+      await refreshStatus();
+    });
+    $("btnSyncHostGame").addEventListener("click", async () => {
+      const target = $("btnSyncHostGame").dataset.targetGame;
+      if (!target) return;
+      try {
+        await api("/api/game", { method: "POST", body: JSON.stringify({ game_id: target }) });
+        toast("已同步房主游戏规则", "ok");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+
+    // Topbar Probe & Logs Export
+    $("btnProbe").addEventListener("click", async () => {
+      const btn = $("btnProbe");
+      btn.classList.add("probing");
+      try {
+        await api("/api/probe", { method: "POST", body: JSON.stringify({ port: Number($("inpListenPort").value || 0) }) });
+        toast("本机 IPv6 与环境检测已刷新", "ok");
+        await refreshStatus();
+        pulseClass(btn, "ok-pop", 400);
+      } catch (err) { toast(err.message, "err"); }
+      finally { btn.classList.remove("probing"); }
+    });
+    $("btnDiagExport").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/diag/export", { method: "POST" });
+        toast(`诊断包已导出：${res.path}`, "ok");
+      } catch (err) { toast(err.message, "err"); }
+    });
+
+    // Matrix, Preflight, Test Lab
+    $("btnRunMatrix").addEventListener("click", async () => {
+      try {
+        await api("/api/mesh/matrix", { method: "POST", body: JSON.stringify({ count: 4 }) });
+        toast("已发起全网 N×N 互测", "ok");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+    $("btnRunPreflight").addEventListener("click", async () => {
+      const actBtn = $("btnDrawerAct");
+      actBtn?.classList.add("spinning");
+      try {
+        const res = await api("/api/preflight", { method: "POST" });
+        const host = $("preflightList");
+        host.innerHTML = "";
+        for (const it of res.items || []) {
+          const el = document.createElement("div");
+          el.className = "pf-row";
+          const cls = it.level === "ok" ? "good" : it.level === "warn" ? "warn" : "";
+          el.innerHTML = `<div><div class="set-t">${esc(it.name)}</div><div class="set-d">${esc(it.detail || "")}</div></div><span class="micro-pill ${cls}">${esc(it.summary)}</span>`;
+          host.appendChild(el);
+        }
+        toast(res.overall_ready ? "体检通过" : "体检存在提示项", res.overall_ready ? "ok" : "warn");
+      } catch (err) { toast(err.message, "err"); }
+      finally { actBtn?.classList.remove("spinning"); }
+    });
+    $("btnToggleTestSrv").addEventListener("click", async () => {
+      try {
+        if (state.testServer?.running) {
+          await api("/api/testserver/stop", { method: "POST" });
+          toast("测试服务已停止", "info");
+        } else {
+          await api("/api/testserver/start", { method: "POST", body: JSON.stringify({ port: 0, bind_vip: true }) });
+          toast("测试服务已启动", "ok");
+        }
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+    $("btnCopyTestCmd").addEventListener("click", () => {
+      copyText($("txtTestSrvCmd").value, $("btnCopyTestCmd"), "测试命令");
+    });
+    $("btnProbeTarget").addEventListener("click", async () => {
+      const target = $("inpTestTarget").value.trim();
+      if (!target) return toast("请输入对端地址", "warn");
+      try {
+        const res = await api("/api/testserver/probe", { method: "POST", body: JSON.stringify({ target, count: 5 }) });
+        const r = res.report || {};
+        const box = $("lblTestProbeResult");
+        box.classList.remove("hidden");
+        box.textContent = `TCP6: ${r.tcp_ok ? "通 (" + Number(r.tcp_rtt_ms || 0).toFixed(1) + "ms)" : "不通"} | UDP6: ${r.udp_received || 0}/${r.udp_sent || 0} (平均 ${Number(r.udp_avg_ms || 0).toFixed(1)}ms)\n${r.verdict || ""}`;
+      } catch (err) { toast(err.message, "err"); }
+    });
+
+    // Games custom
+    $("btnSaveGenericGame").addEventListener("click", async () => {
+      try {
+        await api("/api/game/custom", {
+          method: "POST",
+          body: JSON.stringify({ broadcast_all_ports: $("chkGenericAll").checked, ports_spec: $("inpGenericPorts").value.trim() }),
+        });
+        toast("自定义端口规则已生效", "ok");
+        await loadGames();
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+
+    // Logs filters
+    document.querySelectorAll("#segLogLevel .tab-pill").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.logLevel = b.dataset.lvl;
+        document.querySelectorAll("#segLogLevel .tab-pill").forEach((x) => x.classList.toggle("active", x === b));
+        positionTabSlider($("segLogLevel"));
+        renderLogs();
+      });
+    });
+    $("selLogComp").addEventListener("change", () => { state.logComp = $("selLogComp").value; renderLogs(); });
+    $("inpLogSearch").addEventListener("input", () => { state.logSearch = $("inpLogSearch").value.trim(); renderLogs(); });
+    $("btnClearLogs").addEventListener("click", () => { state.logs = []; renderLogs(); renderDashEvents(); });
+    $("chkTapTrace").addEventListener("change", async () => {
+      await api("/api/tap", { method: "POST", body: JSON.stringify({ enabled: $("chkTapTrace").checked, hex: false }) }).catch(() => {});
+    });
+
+    // Tools: Routing & Settings
+    document.querySelectorAll("#segMaxHops .tab-pill").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.routingDirty = true;
+        state.selectedHops = Number(b.dataset.hops);
+        document.querySelectorAll("#segMaxHops .tab-pill").forEach((x) => x.classList.toggle("active", x === b));
+      });
+    });
+    $("chkAllowRelay").addEventListener("change", () => { state.routingDirty = true; });
+    $("chkAutoBypass").addEventListener("change", () => { state.routingDirty = true; });
+    $("chkEnableRateLimit").addEventListener("change", () => {
+      state.routingDirty = true;
+      const on = $("chkEnableRateLimit").checked;
+      $("rateLimitBox").classList.toggle("hidden", !on);
+      if (on && Number($("inpRelayRateKbps").value || 0) <= 0) $("inpRelayRateKbps").value = "4096";
+    });
+    $("inpRelayRateKbps").addEventListener("input", () => { state.routingDirty = true; });
+
+    $("btnSaveRouting").addEventListener("click", async () => {
+      try {
+        const limOn = $("chkEnableRateLimit").checked;
+        const rate = limOn ? Math.max(256, Number($("inpRelayRateKbps").value || 4096)) : 0;
+        await saveRoutingNow({
+          allow_relay: $("chkAllowRelay").checked,
+          auto_bypass_degraded: $("chkAutoBypass").checked,
+          max_relay_hops: state.selectedHops,
+          relay_rate_limit_kbps: rate,
+        });
+        toast(limOn ? `路由策略已保存（限速 ${rate} Kbps）` : "路由策略已保存（不限速）", "ok");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+
+    $("inpLocalVIP").addEventListener("input", () => {
+      state.userVIPCustomized = true;
+      localStorage.setItem("v6_vip_custom", "1");
+      $("lblQuickVIP").textContent = $("inpLocalVIP").value.trim() || "-";
+    });
+    $("btnQuickSuggestVIP").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/mesh/suggest-vip");
+        if (res.suggested_vip) {
+          $("inpLocalVIP").value = res.suggested_vip;
+          $("lblQuickVIP").textContent = res.suggested_vip;
+          state.userVIPCustomized = true;
+          localStorage.setItem("v6_vip_custom", "1");
+          toast(`已推荐空闲虚拟 IP：${res.suggested_vip}`, "ok");
+        }
+      } catch (err) { toast(err.message, "err"); }
+    });
+    $("inpDryRun").addEventListener("change", () => {
+      state.dryRunPref = $("inpDryRun").checked ? "1" : "0";
+      localStorage.setItem("v6_dry_run", state.dryRunPref);
+      syncDryRunUI(state.status);
+    });
+    $("btnSaveSettings").addEventListener("click", async () => {
+      if (state.status?.running) await restartEngineWithCurrentConfig();
+      else toast("网络参数已保存", "ok");
+    });
+    $("btnResetIdentity").addEventListener("click", async () => {
+      if (!confirm("确定重置本机 X25519 密钥并清空已缓存队友？")) return;
+      try {
+        await api("/api/identity/reset", { method: "POST" });
+        toast("密钥与缓存已重置", "ok");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
+    });
+    $("btnShutdownApp").addEventListener("click", async () => {
+      if (!confirm("确定彻底退出 v6_4Each？（将关闭虚拟网卡、清理本次防火墙规则并移除托盘图标）")) return;
+      try {
+        await api("/api/shutdown", { method: "POST" });
+        $("shutdownOverlay").classList.remove("hidden");
+        setTimeout(() => { window.close(); }, 600);
+      } catch (err) { toast("退出失败: " + err.message, "err"); }
+    });
+  }
+
+  // Boot
+  initNativeChrome();
+  applyTheme(localStorage.getItem("v6_theme") || "dark");
+  bindEvents();
+  drawSingleSpark($("sparkTxLine"), $("sparkTxArea"), state.txDisp);
+  drawSingleSpark($("sparkRxLine"), $("sparkRxArea"), state.rxDisp);
+  requestAnimationFrame(() => {
+    positionNavIndicator();
+    syncAllTabSliders();
   });
-
-  $("inpLogSearch").addEventListener("input", (e) => {
-    state.search = e.target.value.trim().toLowerCase();
-    renderLogs();
+  window.addEventListener("resize", () => {
+    positionNavIndicator();
+    syncAllTabSliders();
   });
-
-  $("btnClearLogs").addEventListener("click", () => {
-    state.logs = [];
-    renderLogs();
-  });
-
-  // Live uptime tick
-  setInterval(() => {
-    if (state.status && state.status.running) {
-      $("sidebarTimer").textContent = formatDuration(state.status.started_at);
-    }
-  }, 1000);
-}
-
-async function boot() {
-  initAppearance();
-  syncConfigInputs();
-  wireEvents();
-
-  const [gamesRes, logsRes] = await Promise.all([
-    api("/api/games"),
-    api("/api/logs?limit=300"),
-  ]);
-  state.games = gamesRes.games || [];
-  state.logs = logsRes.events || [];
-
-  await refreshStatus();
-  renderLogs();
+  loadGames();
+  loadLogs();
+  refreshStatus();
   connectSSE();
 
   setInterval(() => {
-    refreshStatus().catch(() => {});
-  }, 4000);
-}
-
-boot().catch((e) => showToast("界面初始化失败: " + e.message, true));
+    if (state.status?.running) {
+      $("heroUptime").textContent = fmtDuration(state.status.started_at);
+    }
+  }, 1000);
+})();

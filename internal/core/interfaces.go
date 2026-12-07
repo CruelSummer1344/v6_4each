@@ -54,6 +54,8 @@ type PeerTransport interface {
 	SendVIPSuggestion(peerID, suggestedVIP, reason string) error
 	PendingVIPSuggestion() *VIPSuggestion
 	ClearVIPSuggestion()
+	UpdateRoutingConfig(cfg ResolvedRoutingConfig)
+	Topology() TopologySnapshot
 	Close() error
 }
 

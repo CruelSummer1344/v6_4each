@@ -84,6 +84,7 @@ func NewEngine(deps EngineDeps) (*Engine, error) {
 		return nil, err
 	}
 	if deps.Transport != nil {
+		deps.Transport.UpdateRoutingConfig(ResolveRoutingConfig(e.cfg))
 		deps.Transport.OnPeersChanged(func() {
 			e.syncFirewall(context.Background())
 			e.persistState()
@@ -230,7 +231,11 @@ func (e *Engine) Start(ctx context.Context, cfg RoomConfig) error {
 		cfg.Subnet = netip.MustParsePrefix("10.66.0.0/16")
 	}
 	if !cfg.LocalVIP.IsValid() {
-		cfg.LocalVIP = netip.MustParseAddr("10.66.0.1")
+		if cfg.Role == "peer" {
+			cfg.LocalVIP = DefaultPeerVIP(e.localDesc.PeerID)
+		} else {
+			cfg.LocalVIP = netip.MustParseAddr("10.66.0.1")
+		}
 	}
 	if cfg.RoomID == "" {
 		cfg.RoomID = "room-v6"
@@ -341,7 +346,7 @@ func (e *Engine) Start(ctx context.Context, cfg RoomConfig) error {
 		StableV6:    stableV6,
 		Port:        cfg.ListenPort,
 		VirtualIP:   cfg.LocalVIP,
-		InboundOpen: rep.InboundUDP || rep.PortPreserved,
+		InboundOpen: rep.InboundUDP,
 		RoomID:      cfg.RoomID,
 		Role:        cfg.Role,
 		GameID:      cfg.ActiveGameID,
@@ -352,6 +357,7 @@ func (e *Engine) Start(ctx context.Context, cfg RoomConfig) error {
 	e.mu.Unlock()
 
 	if e.deps.Transport != nil {
+		e.deps.Transport.UpdateRoutingConfig(ResolveRoutingConfig(cfg))
 		bindPort := cfg.ListenPort
 		if bindPort == 0 && e.savedLastPort >= 32768 && e.savedLastPort <= 59999 {
 			bindPort = e.savedLastPort
@@ -867,6 +873,7 @@ func (e *Engine) Status() EngineStatus {
 	startedAt := e.startedAt
 	bridge := e.activeBridge
 	vnic := e.activeVNIC
+	localPeerID := e.localDesc.PeerID
 	e.mu.RUnlock()
 
 	if vnic == nil {
@@ -884,10 +891,13 @@ func (e *Engine) Status() EngineStatus {
 	var peers []PeerInfo
 	var matrix []MatrixReport
 	var suggest *VIPSuggestion
+	var topo *TopologySnapshot
 	if e.deps.Transport != nil {
 		peers = e.deps.Transport.Peers()
 		matrix = e.deps.Transport.MatrixSnapshot()
 		suggest = e.deps.Transport.PendingVIPSuggestion()
+		ts := e.deps.Transport.Topology()
+		topo = &ts
 	}
 	bridgeName := ""
 	if bridge != nil {
@@ -907,6 +917,9 @@ func (e *Engine) Status() EngineStatus {
 		Matrix:        matrix,
 		PathTests:     e.pathTestSnapshot(),
 		VIPSuggest:    suggest,
+		Topology:      topo,
+		Routing:       ResolveRoutingConfig(cfg),
+		DefaultPeerIP: DefaultPeerVIP(localPeerID).String(),
 	}
 }
 

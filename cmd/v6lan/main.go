@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -37,6 +38,10 @@ func buildEngineWithState(hub *obs.Hub, prb core.AddressProbe, nic core.VirtualN
 }
 
 func buildEngineWithStateAndDryRun(hub *obs.Hub, prb core.AddressProbe, nic core.VirtualNIC, dryNIC core.VirtualNIC, statePath string) (*core.Engine, core.GameRepo, error) {
+	return buildEngineFull(hub, prb, nic, dryNIC, firewall.NewStubFirewallProvider(hub), watcher.NewPollingNetWatcher(hub, prb), statePath)
+}
+
+func buildEngineFull(hub *obs.Hub, prb core.AddressProbe, nic core.VirtualNIC, dryNIC core.VirtualNIC, fw core.FirewallProvider, w core.NetWatcher, statePath string) (*core.Engine, core.GameRepo, error) {
 	repo, err := games.NewRepo()
 	if err != nil {
 		return nil, nil, err
@@ -46,7 +51,7 @@ func buildEngineWithStateAndDryRun(hub *obs.Hub, prb core.AddressProbe, nic core
 		Obs:        hub,
 		Bus:        core.NewEventBus(),
 		Probe:      prb,
-		Firewall:   firewall.NewStubFirewallProvider(hub),
+		Firewall:   fw,
 		Signaler:   sigpkg.NewCompactSignaler(),
 		Transport:  transport.NewPureIPv6Transport(hub),
 		VNIC:       nic,
@@ -55,7 +60,7 @@ func buildEngineWithStateAndDryRun(hub *obs.Hub, prb core.AddressProbe, nic core
 			"metric":          vnic.NewMetricWinTunBridge(hub, subnet),
 			"sendto_redirect": vnic.NewSendtoRedirectBridge(hub, subnet),
 		},
-		Watcher:   watcher.NewPollingNetWatcher(hub, prb),
+		Watcher:   w,
 		Games:     repo,
 		StatePath: statePath,
 	})
@@ -73,18 +78,30 @@ func buildEngineForState(hub *obs.Hub, dryRun bool, statePath string) (*core.Eng
 	prb := probe.NewWindowsProbe(hub)
 	mockNIC := vnic.NewMockNIC()
 	var nic core.VirtualNIC = vnic.NewWinTunNIC(hub)
+	var fw core.FirewallProvider = firewall.NewWindowsFirewallProvider(hub)
 	if dryRun {
 		nic = mockNIC
+		fw = firewall.NewStubFirewallProvider(hub)
 	}
-	return buildEngineWithStateAndDryRun(hub, prb, nic, mockNIC, statePath)
+	w := watcher.NewWindowsNetWatcher(hub, prb.LocalStableV6)
+	return buildEngineFull(hub, prb, nic, mockNIC, fw, w, statePath)
 }
 
 func buildEngine(hub *obs.Hub, dryRun bool) (*core.Engine, core.GameRepo, error) {
 	return buildEngineForState(hub, dryRun, defaultStatePath())
 }
 
+func uiProfileDir() string {
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "v6_4Each", "ui_profile")
+	}
+	return filepath.Join(exeDir(), "ui_profile")
+}
+
 func openAppWindow(url string) {
-	// Prefer native-looking Edge/Chrome --app window (FlClash-like standalone window), fallback to explorer.
+	// Prefer native-looking Edge/Chrome --app window with isolated profile (no first-run/restore-tabs noise).
+	profileDir := uiProfileDir()
+	_ = os.MkdirAll(profileDir, 0o755)
 	edgePaths := []string{
 		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
 		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
@@ -92,7 +109,14 @@ func openAppWindow(url string) {
 	}
 	for _, p := range edgePaths {
 		if _, err := os.Stat(p); err == nil {
-			_ = exec.Command(p, "--app="+url, "--window-size=1180,780").Start()
+			cmd := exec.Command(p,
+				"--app="+url,
+				"--window-size=1220,800",
+				"--no-first-run",
+				"--no-default-browser-check",
+				"--user-data-dir="+profileDir,
+			)
+			_ = cmd.Start()
 			return
 		}
 	}
@@ -104,10 +128,18 @@ func main() {
 	if len(os.Args) > 1 {
 		sub = os.Args[1]
 	}
+	attachParentConsoleIfNeeded(sub)
 
+	// In GUI mode (-H windowsgui), avoid console writes so logs live cleanly in exe-relative logs/*.jsonl + WebUI SSE.
+	// In CLI mode (probe/host/join/test-*), send structured logs to stderr so stdout stays pure JSON/output for pipes.
+	var consoleOut io.Writer
+	if sub != "ui" {
+		consoleOut = os.Stderr
+	}
+	logDir := exeLogDir()
 	hub, err := obs.NewHub(obs.Config{
-		LogDir:     "logs",
-		ConsoleOut: os.Stdout,
+		LogDir:     logDir,
+		ConsoleOut: consoleOut,
 		MinLevel:   slog.LevelInfo,
 	})
 	if err != nil {
@@ -191,29 +223,135 @@ func main() {
 		addr := fs.String("addr", "127.0.0.1:17640", "WebUI listen address")
 		dryRun := fs.Bool("dry-run", false, "use mock NIC instead of WinTun")
 		noOpen := fs.Bool("no-open", false, "do not auto-open browser window")
+		noElevate := fs.Bool("no-elevate", false, "skip automatic UAC elevation prompt")
+		noTray := fs.Bool("no-tray", false, "disable Windows system tray icon")
 		statePath := fs.String("state", defaultStatePath(), "persistent identity/state file path")
 		if len(os.Args) > 1 && os.Args[1] == "ui" {
 			_ = fs.Parse(os.Args[2:])
 		}
+
+		// Auto-elevate seamlessly via UAC (zero black console flash) when running full WinTun UI as non-admin.
+		if !*dryRun && !*noElevate && !isProcessElevated() {
+			if err := relaunchElevated(os.Args[1:]); err == nil {
+				return
+			} else {
+				hub.Root.Warn("UAC elevation declined or unavailable; continuing in non-admin UI mode", "err", err)
+			}
+		}
+
+		guard, alreadyRunning, guardErr := acquireUIInstance(*statePath, !*noOpen)
+		if guardErr != nil {
+			hub.Root.Warn("single-instance mutex check warning", "err", guardErr)
+		}
+		if alreadyRunning {
+			return
+		}
+		defer guard.Release()
+
 		eng, repo, err := buildEngineForState(hub, *dryRun, *statePath)
 		if err != nil {
+			if !*noOpen {
+				showMessageBox("v6_4Each 启动失败", err.Error(), mbOK|mbIconError)
+			}
 			fmt.Fprintf(os.Stderr, "init engine: %v\n", err)
 			os.Exit(1)
 		}
 		_, _ = eng.RunProbe(context.Background(), 0)
 		srv := ui.NewServer(eng, hub, repo)
+		srv.SetLogDir(logDir)
 		url, err := srv.Start(*addr)
 		if err != nil {
+			if !*noOpen {
+				showMessageBox("v6_4Each 界面服务启动失败", err.Error(), mbOK|mbIconError)
+			}
 			fmt.Fprintf(os.Stderr, "start ui server: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("v6_4Each UI 已启动: %s\n", url)
-		if !*noOpen {
+		guard.WriteURL(url)
+		hub.Root.Info("v6_4Each UI started", "url", url, "log_dir", logDir, "elevated", isProcessElevated(), "dry_run", *dryRun)
+
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		runCtx, shutdown := context.WithCancel(sigCtx)
+		defer shutdown()
+
+		srv.SetOnShutdown(func() {
+			hub.Root.Info("graceful shutdown requested from WebUI")
+			shutdown()
+		})
+
+		var desktopWin *DesktopWindow
+		showPanel := func() {
+			if desktopWin != nil {
+				desktopWin.ShowAndFocus()
+				srv.TriggerFocus()
+				return
+			}
+			srv.TriggerFocus()
 			openAppWindow(url)
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		<-ctx.Done()
+
+		if !*noOpen {
+			if win, ok := StartDesktopWindow(url, !*noTray, shutdown); ok {
+				desktopWin = win
+				srv.SetOnFocus(win.ShowAndFocus)
+				hub.Root.Info("native frameless WebView2 window initialized")
+			} else {
+				hub.Root.Warn("WebView2 runtime unavailable; falling back to Edge/browser app window")
+				openAppWindow(url)
+			}
+		}
+
+		var tray *WindowsTray
+		if !*noTray {
+			tray = StartWindowsTray(TrayCallbacks{
+				OpenPanel: showPanel,
+				IsRunning: func() bool {
+					return eng.Status().Running
+				},
+				ToggleEngine: func() {
+					st := eng.Status()
+					if st.Running {
+						_ = eng.Stop(context.Background())
+						return
+					}
+					cfg := st.Room
+					if cfg.LocalName == "" {
+						cfg.LocalName = "Player"
+					}
+					if cfg.Role == "" {
+						cfg.Role = "host"
+					}
+					if !cfg.LocalVIP.IsValid() {
+						if cfg.Role == "peer" {
+							cfg.LocalVIP, _ = netip.ParseAddr(st.DefaultPeerIP)
+						} else {
+							cfg.LocalVIP = netip.MustParseAddr("10.66.0.1")
+						}
+					}
+					if cfg.ActiveGameID == "" {
+						cfg.ActiveGameID = "generic_lan"
+					}
+					cfg.DryRun = *dryRun || cfg.DryRun
+					_ = eng.Start(context.Background(), cfg)
+				},
+				GetJoinCode: func() string {
+					return eng.Status().LocalJoinCode
+				},
+				Quit: func() {
+					hub.Root.Info("graceful shutdown requested from system tray")
+					shutdown()
+				},
+			})
+		}
+
+		<-runCtx.Done()
+		if desktopWin != nil {
+			desktopWin.Close()
+		}
+		if tray != nil {
+			tray.Close()
+		}
 		_ = eng.Stop(context.Background())
 		_ = srv.Close()
 		time.Sleep(150 * time.Millisecond)
