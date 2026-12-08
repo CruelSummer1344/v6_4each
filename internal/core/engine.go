@@ -171,8 +171,10 @@ func (e *Engine) persistState() {
 			}
 			d := p.PeerDescriptor
 			if ep, err := netip.ParseAddrPort(p.Telemetry.Endpoint); err == nil && ep.IsValid() {
-				d.StableV6 = ep.Addr()
-				d.Port = ep.Port()
+				if ep.Addr().Is6() {
+					d.StableV6 = ep.Addr()
+					d.Port = ep.Port()
+				}
 			}
 			st.SavedPeers = append(st.SavedPeers, d)
 		}
@@ -279,10 +281,15 @@ func (e *Engine) Start(ctx context.Context, cfg RoomConfig) error {
 	}
 	stableV6, err := netip.ParseAddr(rep.StableV6)
 	if err != nil || !stableV6.IsValid() {
-		if !cfg.DryRun {
-			return fmt.Errorf("no valid stable global IPv6 address found: %w", err)
+		if cfg.DryRun {
+			stableV6 = netip.IPv6Loopback()
+		} else if len(rep.LANAddrs) > 0 {
+			stableV6 = netip.Addr{}
+			e.log.Warn("no global IPv6 address found; starting in LAN-only single-egress client mode",
+				"lan_addrs", rep.LANAddrs)
+		} else {
+			return fmt.Errorf("未检测到可用公网 IPv6 且未发现本地局域网 IPv4 地址: %w", err)
 		}
-		stableV6 = netip.IPv6Loopback()
 	}
 
 	nic := e.selectVNIC(cfg.DryRun)
@@ -374,6 +381,12 @@ func (e *Engine) Start(ctx context.Context, cfg RoomConfig) error {
 		if bp := e.deps.Transport.BoundPort(); bp != 0 {
 			cfg.ListenPort = bp
 			desc.Port = bp
+		}
+		type lanAddrProvider interface {
+			LocalLANAddrs() []string
+		}
+		if lp, ok := e.deps.Transport.(lanAddrProvider); ok {
+			desc.LANAddrs = lp.LocalLANAddrs()
 		}
 		e.deps.Transport.OnInboundPacket(func(srcPeerID string, srcVIP netip.Addr, pkt []byte) {
 			e.handleInboundTunnelPacket(srcPeerID, srcVIP, pkt)
@@ -666,16 +679,27 @@ func (e *Engine) handlePrefixChanged(ctx context.Context, oldV6, newV6 netip.Add
 
 	desc.StableV6 = newV6
 	desc.Port = port
+	type lanAddrProvider interface {
+		LocalLANAddrs() []string
+	}
+	if lp, ok := e.deps.Transport.(lanAddrProvider); ok {
+		desc.LANAddrs = lp.LocalLANAddrs()
+	}
 	newJoin := ""
 	if e.deps.Signaler != nil {
 		newJoin, _ = e.deps.Signaler.EncodeJoinCode(desc)
 	}
+	poolInfo := ClassifyCarrierV6(newV6)
 
 	e.mu.Lock()
 	e.localDesc = desc
 	e.cfg.ListenPort = port
 	e.savedLastPort = port
+	e.selfProbe.HasGlobalV6 = true
 	e.selfProbe.StableV6 = newV6.String()
+	e.selfProbe.CarrierHint = poolInfo.Carrier
+	e.selfProbe.CarrierPool = FormatCarrierPoolSummary(poolInfo)
+	e.selfProbe.IsCellularV6 = poolInfo.Cellular
 	e.joinCode = newJoin
 	e.mu.Unlock()
 
@@ -873,7 +897,8 @@ func (e *Engine) Status() EngineStatus {
 	startedAt := e.startedAt
 	bridge := e.activeBridge
 	vnic := e.activeVNIC
-	localPeerID := e.localDesc.PeerID
+	localDesc := e.localDesc
+	localPeerID := localDesc.PeerID
 	e.mu.RUnlock()
 
 	if vnic == nil {
@@ -903,23 +928,37 @@ func (e *Engine) Status() EngineStatus {
 	if bridge != nil {
 		bridgeName = bridge.Name()
 	}
+	hasLocalV6 := localDesc.StableV6.IsValid() && !localDesc.StableV6.IsUnspecified()
+	lanOnlyMode := running && !hasLocalV6 && len(localDesc.LANAddrs) > 0
+	lanAnchorActive := false
+	if running && hasLocalV6 {
+		for _, p := range peers {
+			if p.Telemetry.TransportKind == "lan_v4" &&
+				(p.Telemetry.RouteMode == RouteDirect || p.Telemetry.RouteMode == RoutePunched) {
+				lanAnchorActive = true
+				break
+			}
+		}
+	}
 	return EngineStatus{
-		Running:       running,
-		Room:          cfg,
-		LocalJoinCode: joinCode,
-		SelfProbe:     selfProbe,
-		Firewall:      fw,
-		NIC:           nic,
-		ActiveBridge:  bridgeName,
-		ActiveGame:    activeGame,
-		Peers:         peers,
-		StartedAt:     startedAt,
-		Matrix:        matrix,
-		PathTests:     e.pathTestSnapshot(),
-		VIPSuggest:    suggest,
-		Topology:      topo,
-		Routing:       ResolveRoutingConfig(cfg),
-		DefaultPeerIP: DefaultPeerVIP(localPeerID).String(),
+		Running:         running,
+		Room:            cfg,
+		LocalJoinCode:   joinCode,
+		SelfProbe:       selfProbe,
+		Firewall:        fw,
+		NIC:             nic,
+		ActiveBridge:    bridgeName,
+		ActiveGame:      activeGame,
+		Peers:           peers,
+		StartedAt:       startedAt,
+		Matrix:          matrix,
+		PathTests:       e.pathTestSnapshot(),
+		VIPSuggest:      suggest,
+		Topology:        topo,
+		Routing:         ResolveRoutingConfig(cfg),
+		DefaultPeerIP:   DefaultPeerVIP(localPeerID).String(),
+		LANOnlyMode:     lanOnlyMode,
+		LANAnchorActive: lanAnchorActive,
 	}
 }
 

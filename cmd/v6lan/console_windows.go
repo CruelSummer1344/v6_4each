@@ -39,18 +39,6 @@ const (
 	mbIconError         = 0x00000010
 )
 
-func exeDir() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return "."
-	}
-	return filepath.Dir(exe)
-}
-
-func exeLogDir() string {
-	return filepath.Join(exeDir(), "logs")
-}
-
 // attachParentConsoleIfNeeded restores stdout/stderr when a -H windowsgui binary is invoked
 // interactively from PowerShell or cmd.exe for CLI subcommands, WITHOUT clobbering redirected pipes/files.
 func attachParentConsoleIfNeeded(sub string) {
@@ -73,7 +61,7 @@ func attachParentConsoleIfNeeded(sub string) {
 }
 
 func isProcessElevated() bool {
-	return windows.Token(0).IsElevated()
+	return windows.GetCurrentProcessToken().IsElevated()
 }
 
 func quoteWinArg(s string) string {

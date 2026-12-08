@@ -57,10 +57,22 @@ func (p *WindowsProbe) InspectLocal(ctx context.Context, bindPort uint16) (core.
 		rep.HasGlobalV6 = true
 		if a.IsStable && rep.StableV6 == "" {
 			rep.StableV6 = a.Address.String()
-			rep.CarrierHint = a.CarrierHint
+			poolInfo := core.ClassifyCarrierV6(a.Address)
+			rep.CarrierHint = poolInfo.Carrier
+			rep.CarrierPool = core.FormatCarrierPoolSummary(poolInfo)
+			rep.IsCellularV6 = poolInfo.Cellular
 		} else if !a.IsStable && rep.TempV6 == "" {
 			rep.TempV6 = a.Address.String()
 		}
+	}
+
+	// Enumerate physical RFC1918 LAN IPv4 addresses for <1ms same-LAN direct & single-egress anchor support.
+	if lanAddrs, _ := core.EnumerateLocalLANIPv4(); len(lanAddrs) > 0 {
+		rep.LANAddrs = make([]string, 0, len(lanAddrs))
+		for _, a := range lanAddrs {
+			rep.LANAddrs = append(rep.LANAddrs, a.String())
+		}
+		rep.LANOnlyCapable = true
 	}
 
 	conflicts, err := p.DetectConflicts(ctx)
@@ -421,18 +433,10 @@ func suffixOriginName(o int32) string {
 }
 
 func detectCarrier(v6 string) string {
-	switch {
-	case strings.HasPrefix(v6, "2408:"):
-		return "中国联通"
-	case strings.HasPrefix(v6, "2409:"):
-		return "中国移动"
-	case strings.HasPrefix(v6, "240e:"):
-		return "中国电信"
-	case strings.HasPrefix(v6, "2001:da8:"):
-		return "教育网 CERNET"
-	default:
-		return "IPv6 网络"
+	if addr, err := netip.ParseAddr(v6); err == nil {
+		return core.ClassifyCarrierV6(addr).Carrier
 	}
+	return "IPv6 网络"
 }
 
 func isElevatedAdmin() bool {

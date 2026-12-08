@@ -107,22 +107,26 @@ type ConflictReport struct {
 	Recommendations []string            `json:"recommendations"`
 }
 
-// SelfProbeReport captures complete local IPv6 readiness before joining or hosting a room.
+// SelfProbeReport captures complete local IPv6 & LAN readiness before joining or hosting a room.
 type SelfProbeReport struct {
-	IsAdmin         bool           `json:"is_admin"`
-	HasGlobalV6     bool           `json:"has_global_v6"`
-	StableV6        string         `json:"stable_v6"`
-	TempV6          string         `json:"temp_v6"`
-	CarrierHint     string         `json:"carrier_hint"`
+	IsAdmin         bool            `json:"is_admin"`
+	HasGlobalV6     bool            `json:"has_global_v6"`
+	StableV6        string          `json:"stable_v6"`
+	TempV6          string          `json:"temp_v6"`
+	CarrierHint     string          `json:"carrier_hint"`
+	CarrierPool     string          `json:"carrier_pool,omitempty"`
+	IsCellularV6    bool            `json:"is_cellular_v6,omitempty"`
+	LANAddrs        []string        `json:"lan_addrs,omitempty"`
+	LANOnlyCapable  bool            `json:"lan_only_capable,omitempty"`
 	Addresses       []V6AddressInfo `json:"addresses"`
-	OutboundOK      bool           `json:"outbound_ok"`
-	OutboundRTTMs   float64        `json:"outbound_rtt_ms"`
-	PortPreserved   bool           `json:"port_preserved"`
-	MappedEndpoint  string         `json:"mapped_endpoint"`
-	InboundUDP      bool           `json:"inbound_udp"`
-	FirewallEnabled bool           `json:"firewall_enabled"`
-	Conflicts       ConflictReport `json:"conflicts"`
-	ProbedAt        time.Time      `json:"probed_at"`
+	OutboundOK      bool            `json:"outbound_ok"`
+	OutboundRTTMs   float64         `json:"outbound_rtt_ms"`
+	PortPreserved   bool            `json:"port_preserved"`
+	MappedEndpoint  string          `json:"mapped_endpoint"`
+	InboundUDP      bool            `json:"inbound_udp"`
+	FirewallEnabled bool            `json:"firewall_enabled"`
+	Conflicts       ConflictReport  `json:"conflicts"`
+	ProbedAt        time.Time       `json:"probed_at"`
 }
 
 // FirewallStatus reports Windows Defender Firewall state and active v6_4Each rules.
@@ -141,6 +145,7 @@ type PeerDescriptor struct {
 	PubKeyB64   string     `json:"pk"`
 	StableV6    netip.Addr `json:"v6"`
 	Port        uint16     `json:"p"`
+	LANAddrs    []string   `json:"lan,omitempty"` // Optional same-LAN IPv4 "ip:port" endpoints for <1ms local direct & single-egress anchor
 	VirtualIP   netip.Addr `json:"vip"`
 	InboundOpen bool       `json:"in"`
 	RoomID      string     `json:"room,omitempty"`
@@ -150,25 +155,30 @@ type PeerDescriptor struct {
 
 // PeerTelemetry carries real-time transport state for a connected peer.
 type PeerTelemetry struct {
-	PeerID         string        `json:"peer_id"`
-	RouteMode      PeerRouteMode `json:"route_mode"`
-	RelayVia       string        `json:"relay_via,omitempty"`
-	RelayHops      int           `json:"relay_hops,omitempty"`
-	RelayPath      []string      `json:"relay_path,omitempty"`
-	Bypassed       bool          `json:"bypassed,omitempty"`
-	Endpoint       string        `json:"endpoint"`
-	RTTMs          float64       `json:"rtt_ms"`
-	RTTVarMs       float64       `json:"rtt_var_ms,omitempty"`
-	LossPct        float64       `json:"loss_pct"`
-	TxPackets      uint64        `json:"tx_packets"`
-	RxPackets      uint64        `json:"rx_packets"`
-	TxBytes        uint64        `json:"tx_bytes"`
-	RxBytes        uint64        `json:"rx_bytes"`
-	LastSeen       time.Time     `json:"last_seen"`
-	AddedAt        time.Time     `json:"added_at"`
-	VIPConflict    bool          `json:"vip_conflict,omitempty"`
-	SuggestedVIP   string        `json:"suggested_vip,omitempty"`
-	ConflictReason string        `json:"conflict_reason,omitempty"`
+	PeerID          string        `json:"peer_id"`
+	RouteMode       PeerRouteMode `json:"route_mode"`
+	TransportKind   string        `json:"transport_kind,omitempty"` // "ipv6" | "lan_v4" | "mesh_relay"
+	RelayVia        string        `json:"relay_via,omitempty"`
+	RelayHops       int           `json:"relay_hops,omitempty"`
+	RelayPath       []string      `json:"relay_path,omitempty"`
+	Bypassed        bool          `json:"bypassed,omitempty"`
+	SameLAN         bool          `json:"same_lan,omitempty"`
+	SameCarrierPool bool          `json:"same_carrier_pool,omitempty"`
+	DiagCode        string        `json:"diag_code,omitempty"`
+	DiagHint        string        `json:"diag_hint,omitempty"`
+	Endpoint        string        `json:"endpoint"`
+	RTTMs           float64       `json:"rtt_ms"`
+	RTTVarMs        float64       `json:"rtt_var_ms,omitempty"`
+	LossPct         float64       `json:"loss_pct"`
+	TxPackets       uint64        `json:"tx_packets"`
+	RxPackets       uint64        `json:"rx_packets"`
+	TxBytes         uint64        `json:"tx_bytes"`
+	RxBytes         uint64        `json:"rx_bytes"`
+	LastSeen        time.Time     `json:"last_seen"`
+	AddedAt         time.Time     `json:"added_at"`
+	VIPConflict     bool          `json:"vip_conflict,omitempty"`
+	SuggestedVIP    string        `json:"suggested_vip,omitempty"`
+	ConflictReason  string        `json:"conflict_reason,omitempty"`
 }
 
 // PeerInfo combines identity, virtual LAN IP, and live telemetry for UI & routing.
@@ -343,9 +353,11 @@ type EngineStatus struct {
 	Matrix        []MatrixReport        `json:"matrix"`
 	PathTests     []PathTestResult      `json:"path_tests"`
 	VIPSuggest    *VIPSuggestion        `json:"vip_suggest,omitempty"`
-	Topology      *TopologySnapshot     `json:"topology,omitempty"`
-	Routing       ResolvedRoutingConfig `json:"routing"`
-	DefaultPeerIP string                `json:"default_peer_vip,omitempty"`
+	Topology        *TopologySnapshot     `json:"topology,omitempty"`
+	Routing         ResolvedRoutingConfig `json:"routing"`
+	DefaultPeerIP   string                `json:"default_peer_vip,omitempty"`
+	LANOnlyMode     bool                  `json:"lan_only_mode,omitempty"`
+	LANAnchorActive bool                  `json:"lan_anchor_active,omitempty"`
 }
 
 // MatrixCell is one measured link from a reporting node to ToPeerID.

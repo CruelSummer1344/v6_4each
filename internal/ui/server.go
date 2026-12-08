@@ -681,7 +681,7 @@ type preflightItem struct {
 }
 
 func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings []core.PeerPingReport, probeErr error) ([]preflightItem, bool) {
-	items := make([]preflightItem, 0, 5)
+	items := make([]preflightItem, 0, 7)
 	ready := true
 
 	if rep.HasGlobalV6 && rep.StableV6 != "" {
@@ -696,6 +696,14 @@ func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings [
 			Summary: rep.CarrierHint + " · " + rttText,
 			Detail:  rep.StableV6,
 		})
+	} else if rep.LANOnlyCapable && len(rep.LANAddrs) > 0 {
+		items = append(items, preflightItem{
+			ID:      "ipv6",
+			Name:    "本机全局 IPv6 与线路",
+			Level:   "warn",
+			Summary: "无公网 IPv6 · 仅局域网单出口模式可用",
+			Detail:  "已检测到本地内网地址 (" + strings.Join(rep.LANAddrs, ", ") + ")；启动后连接同局域网有 IPv6 的队友，即可借其单出口统一对外联机",
+		})
 	} else {
 		ready = false
 		msg := "未检测到全局稳定 IPv6 公网地址"
@@ -708,6 +716,83 @@ func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings [
 			Level:   "error",
 			Summary: "IPv6 尚未就绪",
 			Detail:  msg,
+		})
+	}
+
+	// Same-carrier cellular pool isolation check (e.g. China Unicom 2408:8418::/32 UE-to-UE drop)
+	samePoolNames := make([]string, 0, len(st.Peers))
+	for _, p := range st.Peers {
+		if p.Telemetry.SameCarrierPool {
+			nm := p.Name
+			if nm == "" {
+				nm = p.PeerID
+			}
+			samePoolNames = append(samePoolNames, nm)
+		}
+	}
+	if len(samePoolNames) > 0 {
+		poolLabel := rep.CarrierPool
+		if poolLabel == "" {
+			poolLabel = rep.CarrierHint
+		}
+		items = append(items, preflightItem{
+			ID:      "carrier_pool",
+			Name:    "运营商蜂窝同池隔离检测",
+			Level:   "warn",
+			Summary: "与「" + strings.Join(samePoolNames, "、") + "」处于同一蜂窝地址池",
+			Detail:  poolLabel + " 基站网关可能丢弃同池终端直连；已自动启用 2.5s 快速中继回退与 60s 探测退避，建议接入异网队友做跳板或任一方切至宽带/异网热点",
+		})
+	} else if rep.IsCellularV6 {
+		items = append(items, preflightItem{
+			ID:      "carrier_pool",
+			Name:    "运营商蜂窝同池隔离检测",
+			Level:   "ok",
+			Summary: rep.CarrierPool + "（当前无同池冲突）",
+			Detail:  "蜂窝移动网络跨网直连正常；若后续遇到同省同运营商热点队友受基站隔离，系统将自动识别并经异网队友绕行",
+		})
+	} else if rep.CarrierPool != "" {
+		items = append(items, preflightItem{
+			ID:      "carrier_pool",
+			Name:    "运营商线路与地址池",
+			Level:   "ok",
+			Summary: rep.CarrierPool + "（无蜂窝同池隔离）",
+			Detail:  "宽带或跨池线路支持全互联直连，并可自动担任同局域网出口中枢",
+		})
+	}
+
+	// Same-LAN <1ms direct & single-egress anchor check
+	switch {
+	case st.LANAnchorActive:
+		items = append(items, preflightItem{
+			ID:      "lan_anchor",
+			Name:    "同局域网直连与单出口",
+			Level:   "ok",
+			Summary: "已作为局域网出口中枢运行（同网 <1ms 直连）",
+			Detail:  "本地局域网地址: " + strings.Join(rep.LANAddrs, ", ") + "；同局域网无 IPv6 队友将自动通过本机单一公网 IPv6 出口分发对外通信",
+		})
+	case st.LANOnlyMode:
+		items = append(items, preflightItem{
+			ID:      "lan_anchor",
+			Name:    "同局域网直连与单出口",
+			Level:   "warn",
+			Summary: "当前运行于仅局域网单出口模式",
+			Detail:  "本地局域网地址: " + strings.Join(rep.LANAddrs, ", ") + "；互加同局域网有 IPv6 队友后即可自动经其单出口连通全部外网队友",
+		})
+	case len(rep.LANAddrs) > 0:
+		items = append(items, preflightItem{
+			ID:      "lan_anchor",
+			Name:    "同局域网直连与单出口",
+			Level:   "ok",
+			Summary: "双栈就绪 · 同局域网自动 <1ms 直连",
+			Detail:  "本地局域网地址: " + strings.Join(rep.LANAddrs, ", ") + "（同路由器/热点队友自动走内网 IPv4 直连，不绕运营商公网）",
+		})
+	default:
+		items = append(items, preflightItem{
+			ID:      "lan_anchor",
+			Name:    "同局域网直连与单出口",
+			Level:   "warn",
+			Summary: "未检测到私有局域网 IPv4 地址",
+			Detail:  "当前仅使用纯 IPv6 隧道通信",
 		})
 	}
 

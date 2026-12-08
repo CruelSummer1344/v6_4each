@@ -162,3 +162,63 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 		t.Fatal("expected /api/shutdown to trigger onShutdown callback")
 	}
 }
+
+func TestBuildPreflightItemsLANAndCarrierPool(t *testing.T) {
+	// 1. LAN-only machine (no IPv6, valid LAN IPv4) should be warn (not blocking error)
+	repLAN := core.SelfProbeReport{
+		HasGlobalV6:    false,
+		LANAddrs:       []string{"192.168.1.20"},
+		LANOnlyCapable: true,
+	}
+	items, ready := buildPreflightItems(repLAN, core.EngineStatus{Running: true, LANOnlyMode: true}, nil, nil)
+	if !ready {
+		t.Fatalf("expected LAN-only capable host to remain ready for single-egress startup, items=%+v", items)
+	}
+	foundLAN := false
+	for _, it := range items {
+		if it.ID == "ipv6" && it.Level != "warn" {
+			t.Fatalf("expected ipv6 preflight warn in LAN-only mode, got %+v", it)
+		}
+		if it.ID == "lan_anchor" {
+			foundLAN = true
+		}
+	}
+	if !foundLAN {
+		t.Fatalf("expected lan_anchor item in preflight, got %+v", items)
+	}
+
+	// 2. Same-carrier cellular pool isolation warning + LAN Anchor active
+	repPool := core.SelfProbeReport{
+		HasGlobalV6:   true,
+		StableV6:      "2408:8418:1060:368::2",
+		CarrierHint:   "中国联通 4G/5G",
+		CarrierPool:   "中国联通 4G/5G · 2408:8418::/32",
+		IsCellularV6:  true,
+		OutboundOK:    true,
+		PortPreserved: true,
+		LANAddrs:      []string{"192.168.1.10"},
+	}
+	stPool := core.EngineStatus{
+		Running:         true,
+		LANAnchorActive: true,
+		Peers: []core.PeerInfo{
+			{
+				PeerDescriptor: core.PeerDescriptor{PeerID: "mac", Name: "macOS"},
+				Telemetry:      core.PeerTelemetry{SameCarrierPool: true},
+			},
+		},
+	}
+	items2, _ := buildPreflightItems(repPool, stPool, nil, nil)
+	foundPoolWarn, foundAnchorOK := false, false
+	for _, it := range items2 {
+		if it.ID == "carrier_pool" && it.Level == "warn" {
+			foundPoolWarn = true
+		}
+		if it.ID == "lan_anchor" && it.Level == "ok" {
+			foundAnchorOK = true
+		}
+	}
+	if !foundPoolWarn || !foundAnchorOK {
+		t.Fatalf("expected carrier_pool warn and lan_anchor ok, got %+v", items2)
+	}
+}

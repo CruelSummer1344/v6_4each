@@ -1350,7 +1350,8 @@ html[data-theme="light"] .tab-pill:hover { background: rgba(15, 23, 42, 0.09); }
 .pc-card:hover { border-color: var(--hairline-hover); transform: translateY(-1.5px); }
 .pc-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 8px 10px; border-radius: 12px; background: var(--card-2); }
 .pc-metrics b { display: block; font-size: 12.5px; }
-.pc-note { font-size: 12px; color: var(--text-2); background: var(--card-2); padding: 6px 10px; border-radius: 10px; }
+.pc-note { font-size: 12px; color: var(--text-2); background: var(--card-2); padding: 6px 10px; border-radius: 10px; line-height: 1.45; }
+.pc-note.warn { color: var(--amber); background: var(--amber-soft); }
 .pc-acts { display: flex; gap: 6px; }
 .pc-acts .pill-btn { flex: 1; }
 

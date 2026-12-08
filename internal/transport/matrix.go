@@ -160,7 +160,7 @@ func (t *PureIPv6Transport) RunMatrixTest(ctx context.Context, count int) ([]cor
 func (t *PureIPv6Transport) roomMembership() (core.PeerDescriptor, []string, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	if t.conn == nil {
+	if !t.isStartedLocked() {
 		return core.PeerDescriptor{}, nil, errors.New("transport not started (请先启动组网)")
 	}
 	peers := make([]string, 0, len(t.peersByID))
@@ -320,7 +320,7 @@ func (t *PureIPv6Transport) MatrixSnapshot() []core.MatrixReport {
 func (t *PureIPv6Transport) SendVIPSuggestion(peerID, suggestedVIP, reason string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.conn == nil {
+	if !t.isStartedLocked() {
 		return errors.New("transport not started (请先启动组网)")
 	}
 	s := t.peersByID[peerID]
@@ -355,8 +355,7 @@ func (t *PureIPv6Transport) sendVIPSuggestionLocked(s *peerSession, suggestedVIP
 }
 
 func (t *PureIPv6Transport) sendEncryptedLocked(s *peerSession, msgType byte, plain []byte) error {
-	conn := t.conn
-	if conn == nil {
+	if !t.isStartedLocked() {
 		return errors.New("transport not started")
 	}
 	if s.crypto == nil {
@@ -385,10 +384,7 @@ func (t *PureIPv6Transport) sendEncryptedLocked(s *peerSession, msgType byte, pl
 			dst = rp.endpoint
 		}
 	}
-	if !dst.IsValid() {
-		return errors.New("peer endpoint invalid")
-	}
-	n, err := conn.WriteToUDPAddrPort(frame, dst)
+	n, err := writeFrameToAddr(t.conn, t.lanConn, frame, dst)
 	if err == nil {
 		s.recordTx(n, time.Now())
 	}

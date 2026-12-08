@@ -536,15 +536,24 @@
 
   function routeLabel(tel, nameMap) {
     const m = tel?.route_mode || "unknown";
-    if (m === "direct") return { text: "零跳直连", cls: "good" };
-    if (m === "punched") return { text: "打洞直连", cls: "good" };
+    const tk = tel?.transport_kind || "";
+    const dc = tel?.diag_code || "";
+    if (m === "direct" || m === "punched") {
+      if (tk === "lan_v4") return { text: "局域网直连", cls: "good" };
+      return m === "direct" ? { text: "零跳直连", cls: "good" } : { text: "打洞直连", cls: "good" };
+    }
     if (m === "relayed") {
       const hops = tel.relay_hops || 1;
       const via = Array.isArray(tel.relay_path) && tel.relay_path.length >= 3
         ? tel.relay_path.slice(1, -1).map((id) => nameMap[id] || id.slice(0, 5)).join("→")
         : (nameMap[tel.relay_via] || tel.relay_via || "节点");
+      if (dc === "lan_single_egress") return { text: `同网单出口 · ${via}`, cls: "good" };
+      if (dc === "same_carrier_pool_isolation") return { text: `同池绕行 · ${via}`, cls: "warn" };
+      if (dc === "lan_ap_isolation") return { text: `AP隔离绕行 · ${via}`, cls: "warn" };
       return { text: tel.bypassed ? `绕堵 · ${via}` : `${hops}跳 · ${via}`, cls: "warn" };
     }
+    if (dc === "same_carrier_pool_isolation") return { text: "同池隔离", cls: "warn" };
+    if (dc === "lan_ap_isolation") return { text: "AP 隔离", cls: "warn" };
     if (m === "unreachable") return { text: "离线", cls: "" };
     return { text: "连接中", cls: "" };
   }
@@ -645,7 +654,7 @@
           <tr>
             <td><span class="t-user"><span class="t-av">${esc((p.name || p.id).slice(0, 1).toUpperCase())}</span>${esc(p.name || p.id)}</span></td>
             <td class="tnum"><button class="ip-copy-chip" data-copy-ip="${esc(p.vip || "")}" title="点击复制队友虚拟 IP">${esc(p.vip || "-")}</button></td>
-            <td><span class="micro-pill ${rl.cls}">${esc(rl.text)}</span></td>
+            <td><span class="micro-pill ${rl.cls}"${tel.diag_hint ? ` title="${esc(tel.diag_hint)}"` : ""}>${esc(rl.text)}</span></td>
             <td class="tnum t-num">${esc(rtt)}</td>
             <td class="tnum t-num">${esc(fmtBytes(tel.rx_bytes))} / ${esc(fmtBytes(tel.tx_bytes))}</td>
             <td class="t-acts">
@@ -691,6 +700,7 @@
           <div><span class="hm-k">收发</span><b>${esc(fmtBytes(tel.rx_bytes))} / ${esc(fmtBytes(tel.tx_bytes))}</b></div>
         </div>
         ${tel.vip_conflict ? `<div class="pc-note">VIP 冲突 · 建议改为 <b class="mono">${esc(tel.suggested_vip || "待分配")}</b></div>` : ""}
+        ${tel.diag_hint ? `<div class="pc-note${tel.diag_code === "same_carrier_pool_isolation" || tel.diag_code === "lan_ap_isolation" ? " warn" : ""}">${esc(tel.diag_hint)}</div>` : ""}
         ${pt ? `<div class="pc-note">${esc(pt.verdict)}</div>` : ""}
         <div class="pc-acts">
           <button class="pill-btn ghost xs" data-act="ping" data-id="${esc(p.id)}">测速</button>
@@ -814,13 +824,18 @@
   function renderTopoInspector(n) {
     const body = $("topoInspectorBody");
     if (!body || !n) return;
+    const peerObj = (state.status?.peers || []).find((p) => p.id === n.peer_id);
+    const tel = peerObj?.telemetry || {};
     const pathText = Array.isArray(n.relay_path) && n.relay_path.length >= 2 ? n.relay_path.join(" → ") : (n.is_self ? "本机节点" : "直连 / 探测中");
+    const tkLabel = tel.transport_kind === "lan_v4" ? "局域网 IPv4 (<1ms)" : (tel.transport_kind === "mesh_relay" ? "去中心化中继" : (n.is_self ? (state.status?.lan_only_mode ? "仅局域网单出口" : state.status?.lan_anchor_active ? "局域网出口中枢" : "双栈 IPv6 + LAN") : "纯 IPv6"));
     body.innerHTML = `
       <div><b>${esc(n.name || n.peer_id)}</b> ${n.is_self ? "(本机)" : ""}</div>
       <div class="mono">VIP: ${esc(n.vip || "-")}</div>
+      <div>通道: <b>${esc(tkLabel)}</b></div>
       <div>模式: <b>${esc(n.route_mode || "-")}</b> · 跳数: <b>${esc(n.relay_hops || 0)}</b></div>
       <div class="mono">路径: ${esc(pathText)}</div>
       <div class="mono">RTT: ${n.rtt_ms > 0 ? n.rtt_ms.toFixed(1) + " ms" : "-"} · 丢包: ${Number(n.loss_pct || 0).toFixed(0)}%</div>
+      ${tel.diag_hint ? `<div class="pc-note${tel.diag_code === "same_carrier_pool_isolation" || tel.diag_code === "lan_ap_isolation" ? " warn" : ""}" style="margin-top:6px">${esc(tel.diag_hint)}</div>` : ""}
     `;
   }
 
@@ -959,19 +974,26 @@
     const vip = running ? (st.room?.local_vip || $("inpLocalVIP").value) : ($("inpLocalVIP").value || "10.66.0.1");
     $("heroMainIP").textContent = vip;
     $("lblQuickVIP").textContent = vip;
-    $("heroCarrierCode").textContent = carrierShortCode(probe.carrier_hint);
-    $("heroCarrierName").textContent = probe.carrier_hint || "IPv6 网络";
-    $("heroStableV6").textContent = probe.stable_v6 || "未检测到";
-    $("heroStableV6").title = probe.stable_v6 || "";
+    const lanPrimary = Array.isArray(probe.lan_addrs) && probe.lan_addrs.length > 0 ? probe.lan_addrs[0] : "";
+    $("heroCarrierCode").textContent = st.lan_only_mode ? "LAN" : carrierShortCode(probe.carrier_hint);
+    $("heroCarrierName").textContent = st.lan_only_mode
+      ? "同局域网单出口"
+      : (probe.carrier_pool || probe.carrier_hint || (probe.lan_only_capable ? "局域网内网" : "IPv6 网络"));
+    $("heroStableV6").textContent = probe.stable_v6 || (lanPrimary ? `LAN ${lanPrimary}` : "未检测到");
+    $("heroStableV6").title = probe.stable_v6 || (lanPrimary ? `局域网内网地址: ${lanPrimary}` : "");
 
     const qTag = $("heroQualityTag");
-    if (probe.port_preserved) { qTag.textContent = "质量 优"; qTag.className = "micro-pill good"; }
+    if (st.lan_only_mode) { qTag.textContent = "局域网单出口"; qTag.className = "micro-pill warn"; }
+    else if (st.lan_anchor_active) { qTag.textContent = "出口中枢 · 优"; qTag.className = "micro-pill good"; }
+    else if (probe.port_preserved) { qTag.textContent = "质量 优"; qTag.className = "micro-pill good"; }
     else if (probe.outbound_ok) { qTag.textContent = "中继就绪"; qTag.className = "micro-pill warn"; }
+    else if (probe.lan_only_capable) { qTag.textContent = "局域网就绪"; qTag.className = "micro-pill warn"; }
     else { qTag.textContent = "待检测"; qTag.className = "micro-pill"; }
 
     // Top-right status check indicator
     const hasConflict = Boolean(probe.conflicts?.has_tun_conflict);
-    $("btnProbe").classList.toggle("warn", hasConflict || !probe.has_global_v6);
+    const hasPoolAlert = Array.isArray(st.peers) && st.peers.some((p) => p.telemetry?.diag_code === "same_carrier_pool_isolation" && p.telemetry?.route_mode !== "relayed");
+    $("btnProbe").classList.toggle("warn", hasConflict || hasPoolAlert || (!probe.has_global_v6 && !probe.lan_only_capable));
     $("conflictNotice").classList.toggle("hidden", !hasConflict);
     if (hasConflict) {
       $("conflictSummary").textContent = (probe.conflicts.recommendations || [])[0] || `检测到 ${probe.conflicts.proxy_name || "代理"} 低跃点冲突`;
@@ -995,7 +1017,9 @@
       $("menuNetworkVal").textContent = `${vip} · ${isDry ? "Dry-Run" : "WinTun"}`;
     }
     if ($("menuDiagVal")) {
-      $("menuDiagVal").textContent = probe.port_preserved ? "IPv6 优" : (probe.has_global_v6 ? "IPv6 就绪" : "一键核验");
+      $("menuDiagVal").textContent = hasPoolAlert
+        ? "同池隔离提示"
+        : (st.lan_only_mode ? "局域网单出口" : (probe.port_preserved ? "IPv6 优" : (probe.has_global_v6 ? "IPv6 就绪" : (probe.lan_only_capable ? "局域网就绪" : "一键核验"))));
     }
     $("txtJoinCode").value = st.local_join_code || "";
 

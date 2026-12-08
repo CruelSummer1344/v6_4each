@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -21,7 +20,6 @@ import (
 	"v6_4each/internal/firewall"
 	"v6_4each/internal/games"
 	"v6_4each/internal/obs"
-	"v6_4each/internal/probe"
 	sigpkg "v6_4each/internal/signal"
 	"v6_4each/internal/transport"
 	"v6_4each/internal/ui"
@@ -75,15 +73,15 @@ func defaultStatePath() string {
 }
 
 func buildEngineForState(hub *obs.Hub, dryRun bool, statePath string) (*core.Engine, core.GameRepo, error) {
-	prb := probe.NewWindowsProbe(hub)
+	prb := newPlatformProbe(hub)
 	mockNIC := vnic.NewMockNIC()
-	var nic core.VirtualNIC = vnic.NewWinTunNIC(hub)
-	var fw core.FirewallProvider = firewall.NewWindowsFirewallProvider(hub)
+	var nic core.VirtualNIC = newPlatformNIC(hub)
+	var fw core.FirewallProvider = newPlatformFirewall(hub)
 	if dryRun {
 		nic = mockNIC
 		fw = firewall.NewStubFirewallProvider(hub)
 	}
-	w := watcher.NewWindowsNetWatcher(hub, prb.LocalStableV6)
+	w := newPlatformWatcher(hub, prb)
 	return buildEngineFull(hub, prb, nic, mockNIC, fw, w, statePath)
 }
 
@@ -91,44 +89,12 @@ func buildEngine(hub *obs.Hub, dryRun bool) (*core.Engine, core.GameRepo, error)
 	return buildEngineForState(hub, dryRun, defaultStatePath())
 }
 
-func uiProfileDir() string {
-	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
-		return filepath.Join(dir, "v6_4Each", "ui_profile")
-	}
-	return filepath.Join(exeDir(), "ui_profile")
-}
-
-func openAppWindow(url string) {
-	// Prefer native-looking Edge/Chrome --app window with isolated profile (no first-run/restore-tabs noise).
-	profileDir := uiProfileDir()
-	_ = os.MkdirAll(profileDir, 0o755)
-	edgePaths := []string{
-		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
-		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
-		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
-	}
-	for _, p := range edgePaths {
-		if _, err := os.Stat(p); err == nil {
-			cmd := exec.Command(p,
-				"--app="+url,
-				"--window-size=1220,800",
-				"--no-first-run",
-				"--no-default-browser-check",
-				"--user-data-dir="+profileDir,
-			)
-			_ = cmd.Start()
-			return
-		}
-	}
-	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
-}
-
 func main() {
 	sub := "ui"
 	if len(os.Args) > 1 {
 		sub = os.Args[1]
 	}
-	attachParentConsoleIfNeeded(sub)
+	platformAttachConsole(sub)
 
 	// In GUI mode (-H windowsgui), avoid console writes so logs live cleanly in exe-relative logs/*.jsonl + WebUI SSE.
 	// In CLI mode (probe/host/join/test-*), send structured logs to stderr so stdout stays pure JSON/output for pipes.
@@ -230,16 +196,16 @@ func main() {
 			_ = fs.Parse(os.Args[2:])
 		}
 
-		// Auto-elevate seamlessly via UAC (zero black console flash) when running full WinTun UI as non-admin.
-		if !*dryRun && !*noElevate && !isProcessElevated() {
-			if err := relaunchElevated(os.Args[1:]); err == nil {
+		// Auto-elevate seamlessly via platform privilege prompt when running full virtual NIC UI as non-admin.
+		if !*dryRun && !*noElevate && !platformIsElevated() {
+			if err := platformRelaunchElevated(os.Args[1:]); err == nil {
 				return
 			} else {
-				hub.Root.Warn("UAC elevation declined or unavailable; continuing in non-admin UI mode", "err", err)
+				hub.Root.Warn("privilege elevation declined or unavailable; continuing in non-admin UI mode", "err", err)
 			}
 		}
 
-		guard, alreadyRunning, guardErr := acquireUIInstance(*statePath, !*noOpen)
+		guard, alreadyRunning, guardErr := platformAcquireUIInstance(*statePath, !*noOpen)
 		if guardErr != nil {
 			hub.Root.Warn("single-instance mutex check warning", "err", guardErr)
 		}
@@ -251,7 +217,7 @@ func main() {
 		eng, repo, err := buildEngineForState(hub, *dryRun, *statePath)
 		if err != nil {
 			if !*noOpen {
-				showMessageBox("v6_4Each 启动失败", err.Error(), mbOK|mbIconError)
+				platformShowError("v6_4Each 启动失败", err.Error())
 			}
 			fmt.Fprintf(os.Stderr, "init engine: %v\n", err)
 			os.Exit(1)
@@ -262,13 +228,13 @@ func main() {
 		url, err := srv.Start(*addr)
 		if err != nil {
 			if !*noOpen {
-				showMessageBox("v6_4Each 界面服务启动失败", err.Error(), mbOK|mbIconError)
+				platformShowError("v6_4Each 界面服务启动失败", err.Error())
 			}
 			fmt.Fprintf(os.Stderr, "start ui server: %v\n", err)
 			os.Exit(1)
 		}
 		guard.WriteURL(url)
-		hub.Root.Info("v6_4Each UI started", "url", url, "log_dir", logDir, "elevated", isProcessElevated(), "dry_run", *dryRun)
+		hub.Root.Info("v6_4Each UI started", "url", url, "log_dir", logDir, "elevated", platformIsElevated(), "dry_run", *dryRun)
 
 		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -280,7 +246,7 @@ func main() {
 			shutdown()
 		})
 
-		var desktopWin *DesktopWindow
+		var desktopWin platformDesktopWindow
 		showPanel := func() {
 			if desktopWin != nil {
 				desktopWin.ShowAndFocus()
@@ -292,19 +258,19 @@ func main() {
 		}
 
 		if !*noOpen {
-			if win, ok := StartDesktopWindow(url, !*noTray, shutdown); ok {
+			if win, ok := platformStartDesktopWindow(url, !*noTray, shutdown); ok {
 				desktopWin = win
 				srv.SetOnFocus(win.ShowAndFocus)
-				hub.Root.Info("native frameless WebView2 window initialized")
+				hub.Root.Info("native frameless desktop window initialized")
 			} else {
-				hub.Root.Warn("WebView2 runtime unavailable; falling back to Edge/browser app window")
+				hub.Root.Warn("native desktop webview unavailable; falling back to browser app window")
 				openAppWindow(url)
 			}
 		}
 
-		var tray *WindowsTray
+		var tray platformTray
 		if !*noTray {
-			tray = StartWindowsTray(TrayCallbacks{
+			tray = platformStartTray(platformTrayCallbacks{
 				OpenPanel: showPanel,
 				IsRunning: func() bool {
 					return eng.Status().Running

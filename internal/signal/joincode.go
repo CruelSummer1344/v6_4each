@@ -26,8 +26,8 @@ func NewCompactSignaler() *CompactSignaler {
 }
 
 func (s *CompactSignaler) EncodeJoinCode(desc core.PeerDescriptor) (string, error) {
-	if !desc.StableV6.IsValid() || !desc.VirtualIP.IsValid() {
-		return "", errors.New("stable_v6 and virtual_ip are required in join code")
+	if (!desc.StableV6.IsValid() && len(desc.LANAddrs) == 0) || !desc.VirtualIP.IsValid() {
+		return "", errors.New("stable_v6 (or lan_addrs) and virtual_ip are required in join code")
 	}
 	raw, err := json.Marshal(desc)
 	if err != nil {
@@ -63,8 +63,8 @@ func (s *CompactSignaler) DecodeJoinCode(code string) (core.PeerDescriptor, erro
 	if err := json.Unmarshal(raw, &desc); err != nil {
 		return core.PeerDescriptor{}, fmt.Errorf("unmarshal descriptor: %w", err)
 	}
-	if !desc.StableV6.IsValid() || !desc.VirtualIP.IsValid() {
-		return core.PeerDescriptor{}, errors.New("join code missing stable_v6 or virtual_ip")
+	if (!desc.StableV6.IsValid() && len(desc.LANAddrs) == 0) || !desc.VirtualIP.IsValid() {
+		return core.PeerDescriptor{}, errors.New("join code missing reachable endpoint (v6/lan) or virtual_ip")
 	}
 	return desc, nil
 }
