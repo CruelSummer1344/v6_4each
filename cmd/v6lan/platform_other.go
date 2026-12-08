@@ -1,4 +1,4 @@
-//go:build !windows && !darwin
+//go:build !windows
 
 package main
 
@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 
 	"v6_4each/internal/core"
 	"v6_4each/internal/firewall"
@@ -15,46 +16,61 @@ import (
 	"v6_4each/internal/watcher"
 )
 
-func newPlatformProbe(hub *obs.Hub) core.AddressProbe {
+// genericPlatform is the default non-Windows fallback implementing our canonical platformHost contract.
+// Dedicated OS backends (e.g. a future macOS utun/WKWebView backend) implement platformHost in
+// platform_<os>.go and narrow this file's build tag accordingly.
+type genericPlatform struct{}
+
+var _ platformHost = genericPlatform{}
+
+func currentPlatform() platformHost {
+	return genericPlatform{}
+}
+
+func (genericPlatform) NewProbe(hub *obs.Hub) core.AddressProbe {
 	return probe.NewGenericProbe(hub)
 }
 
-func newPlatformNIC(_ *obs.Hub) core.VirtualNIC {
+func (genericPlatform) NewNIC(_ *obs.Hub) core.VirtualNIC {
 	return vnic.NewMockNIC()
 }
 
-func newPlatformFirewall(hub *obs.Hub) core.FirewallProvider {
+func (genericPlatform) NewFirewall(hub *obs.Hub) core.FirewallProvider {
 	return firewall.NewStubFirewallProvider(hub)
 }
 
-func newPlatformWatcher(hub *obs.Hub, prb core.AddressProbe) core.NetWatcher {
+func (genericPlatform) NewWatcher(hub *obs.Hub, prb core.AddressProbe) core.NetWatcher {
 	return watcher.NewPollingNetWatcher(hub, prb)
 }
 
-func openAppWindow(url string) {
-	_ = exec.Command("xdg-open", url).Start()
-}
+func (genericPlatform) AttachConsole(_ string) {}
 
-func platformAttachConsole(_ string) {}
-
-func platformIsElevated() bool {
+func (genericPlatform) IsElevated() bool {
 	return os.Geteuid() == 0
 }
 
-func platformRelaunchElevated(_ []string) error {
+func (genericPlatform) RelaunchElevated(_ []string) error {
 	return errors.New("automatic privilege elevation is not supported on this platform")
 }
 
-func platformShowError(_, _ string) {}
-
-func platformAcquireUIInstance(_ string, _ bool) (platformInstanceGuard, bool, error) {
+func (genericPlatform) AcquireUIInstance(_ string, _ bool) (platformInstanceGuard, bool, error) {
 	return noopInstanceGuard{}, false, nil
 }
 
-func platformStartDesktopWindow(_ string, _ bool, _ func()) (platformDesktopWindow, bool) {
+func (genericPlatform) OpenAppWindow(url string) {
+	if runtime.GOOS == "darwin" {
+		_ = exec.Command("open", url).Start()
+		return
+	}
+	_ = exec.Command("xdg-open", url).Start()
+}
+
+func (genericPlatform) StartDesktopWindow(_ string, _ bool, _ func()) (platformDesktopWindow, bool) {
 	return nil, false
 }
 
-func platformStartTray(_ platformTrayCallbacks) platformTray {
+func (genericPlatform) StartTray(_ platformTrayCallbacks) platformTray {
 	return nil
 }
+
+func (genericPlatform) ShowError(_, _ string) {}

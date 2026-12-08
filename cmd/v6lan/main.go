@@ -73,15 +73,16 @@ func defaultStatePath() string {
 }
 
 func buildEngineForState(hub *obs.Hub, dryRun bool, statePath string) (*core.Engine, core.GameRepo, error) {
-	prb := newPlatformProbe(hub)
+	plat := currentPlatform()
+	prb := plat.NewProbe(hub)
 	mockNIC := vnic.NewMockNIC()
-	var nic core.VirtualNIC = newPlatformNIC(hub)
-	var fw core.FirewallProvider = newPlatformFirewall(hub)
+	var nic core.VirtualNIC = plat.NewNIC(hub)
+	var fw core.FirewallProvider = plat.NewFirewall(hub)
 	if dryRun {
 		nic = mockNIC
 		fw = firewall.NewStubFirewallProvider(hub)
 	}
-	w := newPlatformWatcher(hub, prb)
+	w := plat.NewWatcher(hub, prb)
 	return buildEngineFull(hub, prb, nic, mockNIC, fw, w, statePath)
 }
 
@@ -90,11 +91,12 @@ func buildEngine(hub *obs.Hub, dryRun bool) (*core.Engine, core.GameRepo, error)
 }
 
 func main() {
+	plat := currentPlatform()
 	sub := "ui"
 	if len(os.Args) > 1 {
 		sub = os.Args[1]
 	}
-	platformAttachConsole(sub)
+	plat.AttachConsole(sub)
 
 	// In GUI mode (-H windowsgui), avoid console writes so logs live cleanly in exe-relative logs/*.jsonl + WebUI SSE.
 	// In CLI mode (probe/host/join/test-*), send structured logs to stderr so stdout stays pure JSON/output for pipes.
@@ -197,15 +199,15 @@ func main() {
 		}
 
 		// Auto-elevate seamlessly via platform privilege prompt when running full virtual NIC UI as non-admin.
-		if !*dryRun && !*noElevate && !platformIsElevated() {
-			if err := platformRelaunchElevated(os.Args[1:]); err == nil {
+		if !*dryRun && !*noElevate && !plat.IsElevated() {
+			if err := plat.RelaunchElevated(os.Args[1:]); err == nil {
 				return
 			} else {
 				hub.Root.Warn("privilege elevation declined or unavailable; continuing in non-admin UI mode", "err", err)
 			}
 		}
 
-		guard, alreadyRunning, guardErr := platformAcquireUIInstance(*statePath, !*noOpen)
+		guard, alreadyRunning, guardErr := plat.AcquireUIInstance(*statePath, !*noOpen)
 		if guardErr != nil {
 			hub.Root.Warn("single-instance mutex check warning", "err", guardErr)
 		}
@@ -217,7 +219,7 @@ func main() {
 		eng, repo, err := buildEngineForState(hub, *dryRun, *statePath)
 		if err != nil {
 			if !*noOpen {
-				platformShowError("v6_4Each 启动失败", err.Error())
+				plat.ShowError("v6_4Each 启动失败", err.Error())
 			}
 			fmt.Fprintf(os.Stderr, "init engine: %v\n", err)
 			os.Exit(1)
@@ -228,13 +230,13 @@ func main() {
 		url, err := srv.Start(*addr)
 		if err != nil {
 			if !*noOpen {
-				platformShowError("v6_4Each 界面服务启动失败", err.Error())
+				plat.ShowError("v6_4Each 界面服务启动失败", err.Error())
 			}
 			fmt.Fprintf(os.Stderr, "start ui server: %v\n", err)
 			os.Exit(1)
 		}
 		guard.WriteURL(url)
-		hub.Root.Info("v6_4Each UI started", "url", url, "log_dir", logDir, "elevated", platformIsElevated(), "dry_run", *dryRun)
+		hub.Root.Info("v6_4Each UI started", "url", url, "log_dir", logDir, "elevated", plat.IsElevated(), "dry_run", *dryRun)
 
 		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -254,23 +256,23 @@ func main() {
 				return
 			}
 			srv.TriggerFocus()
-			openAppWindow(url)
+			plat.OpenAppWindow(url)
 		}
 
 		if !*noOpen {
-			if win, ok := platformStartDesktopWindow(url, !*noTray, shutdown); ok {
+			if win, ok := plat.StartDesktopWindow(url, !*noTray, shutdown); ok {
 				desktopWin = win
 				srv.SetOnFocus(win.ShowAndFocus)
 				hub.Root.Info("native frameless desktop window initialized")
 			} else {
 				hub.Root.Warn("native desktop webview unavailable; falling back to browser app window")
-				openAppWindow(url)
+				plat.OpenAppWindow(url)
 			}
 		}
 
 		var tray platformTray
 		if !*noTray {
-			tray = platformStartTray(platformTrayCallbacks{
+			tray = plat.StartTray(platformTrayCallbacks{
 				OpenPanel: showPanel,
 				IsRunning: func() bool {
 					return eng.Status().Running

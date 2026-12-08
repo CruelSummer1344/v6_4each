@@ -66,7 +66,7 @@ func acquireUIInstance(statePath string, autoOpen bool) (*uiInstanceGuard, bool,
 			if pingExistingUI(rec.URL) {
 				focusedNative := focusExistingUI(rec.URL)
 				if autoOpen && !focusedNative {
-					openAppWindow(rec.URL)
+					currentPlatform().OpenAppWindow(rec.URL)
 				}
 				return nil, true, nil
 			}

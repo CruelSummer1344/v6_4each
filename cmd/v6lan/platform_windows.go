@@ -15,19 +15,27 @@ import (
 	"v6_4each/internal/watcher"
 )
 
-func newPlatformProbe(hub *obs.Hub) core.AddressProbe {
+type windowsPlatform struct{}
+
+var _ platformHost = windowsPlatform{}
+
+func currentPlatform() platformHost {
+	return windowsPlatform{}
+}
+
+func (windowsPlatform) NewProbe(hub *obs.Hub) core.AddressProbe {
 	return probe.NewWindowsProbe(hub)
 }
 
-func newPlatformNIC(hub *obs.Hub) core.VirtualNIC {
+func (windowsPlatform) NewNIC(hub *obs.Hub) core.VirtualNIC {
 	return vnic.NewWinTunNIC(hub)
 }
 
-func newPlatformFirewall(hub *obs.Hub) core.FirewallProvider {
+func (windowsPlatform) NewFirewall(hub *obs.Hub) core.FirewallProvider {
 	return firewall.NewWindowsFirewallProvider(hub)
 }
 
-func newPlatformWatcher(hub *obs.Hub, prb core.AddressProbe) core.NetWatcher {
+func (windowsPlatform) NewWatcher(hub *obs.Hub, prb core.AddressProbe) core.NetWatcher {
 	type localV6Provider interface {
 		LocalStableV6() (netip.Addr, error)
 	}
@@ -37,7 +45,27 @@ func newPlatformWatcher(hub *obs.Hub, prb core.AddressProbe) core.NetWatcher {
 	return watcher.NewPollingNetWatcher(hub, prb)
 }
 
-func openAppWindow(url string) {
+func (windowsPlatform) AttachConsole(sub string) {
+	attachParentConsoleIfNeeded(sub)
+}
+
+func (windowsPlatform) IsElevated() bool {
+	return isProcessElevated()
+}
+
+func (windowsPlatform) RelaunchElevated(args []string) error {
+	return relaunchElevated(args)
+}
+
+func (windowsPlatform) AcquireUIInstance(statePath string, autoOpen bool) (platformInstanceGuard, bool, error) {
+	guard, alreadyRunning, err := acquireUIInstance(statePath, autoOpen)
+	if guard == nil {
+		return noopInstanceGuard{}, alreadyRunning, err
+	}
+	return guard, alreadyRunning, err
+}
+
+func (windowsPlatform) OpenAppWindow(url string) {
 	// Prefer native-looking Edge/Chrome --app window with isolated profile (no first-run/restore-tabs noise).
 	profileDir := uiProfileDir()
 	_ = os.MkdirAll(profileDir, 0o755)
@@ -62,31 +90,7 @@ func openAppWindow(url string) {
 	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 }
 
-func platformAttachConsole(sub string) {
-	attachParentConsoleIfNeeded(sub)
-}
-
-func platformIsElevated() bool {
-	return isProcessElevated()
-}
-
-func platformRelaunchElevated(args []string) error {
-	return relaunchElevated(args)
-}
-
-func platformShowError(title, body string) {
-	showMessageBox(title, body, mbOK|mbIconError)
-}
-
-func platformAcquireUIInstance(statePath string, autoOpen bool) (platformInstanceGuard, bool, error) {
-	guard, alreadyRunning, err := acquireUIInstance(statePath, autoOpen)
-	if guard == nil {
-		return noopInstanceGuard{}, alreadyRunning, err
-	}
-	return guard, alreadyRunning, err
-}
-
-func platformStartDesktopWindow(url string, hideToTray bool, onFatalClose func()) (platformDesktopWindow, bool) {
+func (windowsPlatform) StartDesktopWindow(url string, hideToTray bool, onFatalClose func()) (platformDesktopWindow, bool) {
 	win, ok := StartDesktopWindow(url, hideToTray, onFatalClose)
 	if !ok || win == nil {
 		return nil, false
@@ -94,7 +98,7 @@ func platformStartDesktopWindow(url string, hideToTray bool, onFatalClose func()
 	return win, true
 }
 
-func platformStartTray(cb platformTrayCallbacks) platformTray {
+func (windowsPlatform) StartTray(cb platformTrayCallbacks) platformTray {
 	tray := StartWindowsTray(TrayCallbacks{
 		OpenPanel:    cb.OpenPanel,
 		IsRunning:    cb.IsRunning,
@@ -106,4 +110,8 @@ func platformStartTray(cb platformTrayCallbacks) platformTray {
 		return nil
 	}
 	return tray
+}
+
+func (windowsPlatform) ShowError(title, body string) {
+	showMessageBox(title, body, mbOK|mbIconError)
 }
