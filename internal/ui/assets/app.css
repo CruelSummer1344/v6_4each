@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   /* Apple-clean Neutral Charcoal Palette (strictly matched to reference screenshot) */
   --bg: #0E0F11;
   --sidebar: #151619;
@@ -35,6 +36,7 @@
 }
 
 html[data-theme="light"] {
+  color-scheme: light;
   --bg: #F3F4F6;
   --sidebar: #EBECEF;
   --card: #FFFFFF;

@@ -7,8 +7,9 @@
 *.dll
 *.so
 *.dylib
-# bundled WinTun driver is tracked on purpose
-!drivers/wintun.dll
+# go build -o v6lan has no extension
+/v6lan
+/dist/
 
 # Test binary, built with `go test -c`
 *.test
