@@ -271,11 +271,17 @@
     $("btnWinClose")?.addEventListener("click", () => window.v6WinHide?.());
   }
 
-  // Theme (Default Dark matching the Apple-clean reference screenshot)
-  function applyTheme(theme) {
+  function systemIsDark() {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+
+  // manual=true pins the choice. Otherwise the page follows the system appearance.
+  function applyTheme(theme, manual) {
     const dark = theme !== "light";
     document.documentElement.dataset.theme = dark ? "dark" : "light";
-    localStorage.setItem("v6_theme", dark ? "dark" : "light");
+    document.documentElement.style.colorScheme = dark ? "dark" : "light";
+    if (manual) localStorage.setItem("v6_theme_override", dark ? "dark" : "light");
+    else localStorage.removeItem("v6_theme_override");
     $("iconSun")?.classList.toggle("hidden", !dark);
     $("iconMoon")?.classList.toggle("hidden", dark);
     if ($("lblThemeText")) $("lblThemeText").textContent = dark ? "浅色外观" : "深色外观";
@@ -283,7 +289,13 @@
     document.querySelectorAll("[data-theme-pick]").forEach((b) => {
       b.classList.toggle("active", (b.dataset.themePick === "dark") === dark);
     });
-    window.v6WinSetTheme?.(dark);
+    if (manual) window.v6WinSetTheme?.(dark);
+    else window.v6WinFollowSystem?.();
+  }
+
+  function followSystemTheme() {
+    if (localStorage.getItem("v6_theme_override")) return;
+    applyTheme(systemIsDark() ? "dark" : "light", false);
   }
 
   // Navigation (Supports "about" inline sub-page under "tools" + gliding blue sidebar pill)
@@ -408,13 +420,13 @@
     const isDry = activeDry || pendingDry;
     $("chkQuickVNIC").checked = !isDry;
     syncQuickToggleCard("cardQuickVNIC", !isDry, pop);
-    $("lblVnicSub").textContent = isDry ? "演练模式 (Mock)" : (st?.running ? "WinTun 已开启" : "WinTun 真实模式");
+    $("lblVnicSub").textContent = isDry ? "演练模式 (Mock)" : (st?.running ? "utun 已开启" : "utun 真实模式");
     const notice = $("dryRunNotice");
     if (isDry) {
       notice.classList.remove("hidden");
       $("dryRunNoticeText").textContent = activeDry
         ? "当前正运行无驱动演练模式 (Dry-Run)，仅使用内存模拟网卡；正式进游戏请开启虚拟网卡。"
-        : "已切换至无驱动演练模式 (Dry-Run)；正式进游戏前请切回真实 WinTun 网卡。";
+        : "已切换至无驱动演练模式 (Dry-Run)；正式进游戏前请切回真实 utun。";
     } else {
       notice.classList.add("hidden");
     }
@@ -1014,7 +1026,7 @@
     if ($("drawerFwCount")) $("drawerFwCount").textContent = `${fwCnt} 条`;
     if ($("menuNetworkVal")) {
       const isDry = Boolean(st?.running ? st?.room?.dry_run : $("inpDryRun").checked);
-      $("menuNetworkVal").textContent = `${vip} · ${isDry ? "Dry-Run" : "WinTun"}`;
+      $("menuNetworkVal").textContent = `${vip} · ${isDry ? "Dry-Run" : "utun"}`;
     }
     if ($("menuDiagVal")) {
       $("menuDiagVal").textContent = hasPoolAlert
@@ -1125,7 +1137,7 @@
       switchView("tools");
       requestAnimationFrame(() => openDrawer("routing"));
     });
-    $("btnThemeToggle").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+    $("btnThemeToggle").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark", true));
 
     // Tools Grouped Menu -> Silky Right Slide-Over Drawers & About Sub-page
     document.querySelectorAll("[data-drawer]").forEach((btn) => {
@@ -1141,7 +1153,7 @@
       if (act === "preflight") $("btnRunPreflight")?.click();
     });
     document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
-      btn.addEventListener("click", () => applyTheme(btn.dataset.themePick));
+      btn.addEventListener("click", () => applyTheme(btn.dataset.themePick, true));
     });
     $("btnOpenAbout")?.addEventListener("click", () => switchView("about"));
     $("btnHeaderBack")?.addEventListener("click", () => switchView("tools"));
@@ -1246,7 +1258,7 @@
       localStorage.setItem("v6_dry_run", state.dryRunPref);
       syncDryRunUI(state.status, true);
       if (state.status?.running) await restartEngineWithCurrentConfig();
-      else toast(useReal ? "已切回 WinTun 真实网卡" : "已切换至演练模式 (Dry-Run)", "info");
+      else toast(useReal ? "已切回 utun" : "已切换至演练模式 (Dry-Run)", "info");
     });
 
     // Row 3 Card 1 Role Switch & One-Click Copy (Virtual IP + Public IPv6 + Large v6e:// Code)
@@ -1268,25 +1280,13 @@
     });
 
     const doCopyJoinCode = async () => {
-      const code = $("txtJoinCode").value.trim();
-      if (!code) return toast("请先点击上方蓝色按钮启动组网，生成 v6e:// 加入码", "warn");
-      const btn = $("btnCopyJoinCode");
-      const ok = await copyText(code, btn, "v6e:// 加入码");
-      if (ok && $("lblCopyJoinBtn")) {
-        $("lblCopyJoinBtn").textContent = "已复制";
-        setTimeout(() => {
-          if ($("lblCopyJoinBtn")) $("lblCopyJoinBtn").textContent = "一键复制";
-        }, 1600);
-      }
-    };
-    $("btnCopyJoinCode")?.addEventListener("click", doCopyJoinCode);
-    $("btnCopyCodeLink")?.addEventListener("click", doCopyJoinCode);
-    $("txtJoinCode")?.addEventListener("click", () => {
       const el = $("txtJoinCode");
-      if (!el.value.trim()) return toast("请先启动组网生成 v6e:// 加入码", "warn");
+      const code = el.value.trim();
+      if (!code) return toast("请先点击上方蓝色按钮启动组网，生成 v6e:// 加入码", "warn");
       el.select();
-      doCopyJoinCode();
-    });
+      await copyText(code, el, "v6e:// 加入码");
+    };
+    $("txtJoinCode")?.addEventListener("click", doCopyJoinCode);
 
     // Quick Add Peer
     const doAddPeer = async () => {
@@ -1346,7 +1346,7 @@
       localStorage.setItem("v6_dry_run", "0");
       syncDryRunUI(state.status);
       if (state.status?.running) await restartEngineWithCurrentConfig();
-      else toast("已切回真实 WinTun 网卡", "ok");
+      else toast("已切回 utun", "ok");
     });
     $("btnFixConflict").addEventListener("click", async () => {
       $("selBridgeMode").value = "sendto_redirect";
@@ -1558,7 +1558,13 @@
 
   // Boot
   initNativeChrome();
-  applyTheme(localStorage.getItem("v6_theme") || "dark");
+  window.v6ApplySystemTheme = followSystemTheme;
+  const savedOverride = localStorage.getItem("v6_theme_override");
+  if (savedOverride === "dark" || savedOverride === "light") applyTheme(savedOverride, true);
+  else followSystemTheme();
+  const schemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  if (schemeQuery.addEventListener) schemeQuery.addEventListener("change", followSystemTheme);
+  else if (schemeQuery.addListener) schemeQuery.addListener(followSystemTheme);
   bindEvents();
   drawSingleSpark($("sparkTxLine"), $("sparkTxArea"), state.txDisp);
   drawSingleSpark($("sparkRxLine"), $("sparkRxArea"), state.rxDisp);
