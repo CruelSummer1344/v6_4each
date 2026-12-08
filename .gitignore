@@ -33,7 +33,7 @@ go.work.sum
 .env
 
 # Editor/IDE
-# .idea/
+.openidea/
 # .vscode/
 
 # ---- v6_4Each runtime state (contains the node private key) & logs ----
