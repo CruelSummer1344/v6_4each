@@ -3,9 +3,17 @@
 package main
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestAppBundlePath(t *testing.T) {
@@ -81,6 +89,69 @@ func TestPrivilegedInstallScript(t *testing.T) {
 	}
 	if !strings.Contains(script, "visudo -cf") || !strings.Contains(script, "rm -f") {
 		t.Fatal("a rejected sudoers file must be removed")
+	}
+}
+
+func TestSecondLaunchSeesHeldLock(t *testing.T) {
+	if os.Getenv("V6_HOLD_LOCK") == "1" {
+		f, err := os.OpenFile(os.Getenv("V6_LOCK_PATH"), os.O_CREATE|os.O_RDWR, 0o666)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(f, "http://127.0.0.1:17640"); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Sync()
+		time.Sleep(5 * time.Second)
+		return
+	}
+
+	dir := t.TempDir()
+	state := filepath.Join(dir, "v6lan_state.json")
+	if held, url := runningUIURL(state); held || url != "" {
+		t.Fatalf("missing lock reported held=%v url=%q", held, url)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSecondLaunchSeesHeldLock$")
+	cmd.Env = append(os.Environ(), "V6_HOLD_LOCK=1", "V6_LOCK_PATH="+instanceLockPath(state))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill() }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	var held bool
+	var url string
+	for time.Now().Before(deadline) {
+		held, url = runningUIURL(state)
+		if held {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !held || url != "http://127.0.0.1:17640" {
+		t.Fatalf("second launch held=%v url=%q", held, url)
+	}
+}
+
+func TestFocusRunningUI(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+	if !focusRunningUI(srv.URL) {
+		t.Fatal("focus should succeed")
+	}
+	if got != "/api/ui/focus" {
+		t.Fatalf("path %s", got)
+	}
+	if focusRunningUI("not a url") {
+		t.Fatal("reject a non-http address")
 	}
 }
 

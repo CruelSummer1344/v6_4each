@@ -5,8 +5,10 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -96,9 +98,17 @@ func (darwinPlatform) RelaunchElevated(args []string) error {
 		exe = resolved
 	}
 	args = prepareElevatedArgs(args, defaultStatePath())
+	statePath := stateArg(args, defaultStatePath())
+	if attachToRunningUI(statePath) {
+		fmt.Fprintf(os.Stderr, "v6lan: already running, focusing the open window\n")
+		return nil
+	}
 	if privilegedHelperReady(exe) {
 		fmt.Fprintf(os.Stderr, "v6lan: opening with saved administrator permission\n")
-		return startPrivileged(privilegedHelperBin, args)
+		if err := startPrivileged(privilegedHelperBin, args); err != nil && !attachToRunningUI(statePath) {
+			return err
+		}
+		return nil
 	}
 	plist, cleanup, err := helperInfoPlist(exe)
 	if err != nil {
@@ -112,7 +122,10 @@ func (darwinPlatform) RelaunchElevated(args []string) error {
 	if !privilegedHelperReady(exe) {
 		return fmt.Errorf("administrator permission was not saved")
 	}
-	return startPrivileged(privilegedHelperBin, args)
+	if err := startPrivileged(privilegedHelperBin, args); err != nil && !attachToRunningUI(statePath) {
+		return err
+	}
+	return nil
 }
 
 func prepareElevatedArgs(args []string, statePath string) []string {
@@ -131,12 +144,82 @@ func prepareElevatedArgs(args []string, statePath string) []string {
 }
 
 func hasStateArg(args []string) bool {
-	for _, a := range args {
-		if a == "-state" || strings.HasPrefix(a, "-state=") {
-			return true
+	return stateArg(args, "") != ""
+}
+
+func stateArg(args []string, fallback string) string {
+	for i, a := range args {
+		if a == "-state" && i+1 < len(args) {
+			return args[i+1]
+		}
+		if strings.HasPrefix(a, "-state=") {
+			return strings.TrimPrefix(a, "-state=")
 		}
 	}
-	return false
+	return fallback
+}
+
+func instanceLockPath(statePath string) string {
+	dir := filepath.Dir(statePath)
+	if dir == "" || dir == "." {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "ui.lock")
+}
+
+// attachToRunningUI reports whether a window is already open. A second click
+// must focus that window instead of starting another process.
+func attachToRunningUI(statePath string) bool {
+	held, url := runningUIURL(statePath)
+	if focusRunningUI(url) || focusRunningUI("http://127.0.0.1:17640") {
+		return true
+	}
+	return held
+}
+
+func runningUIURL(statePath string) (bool, string) {
+	f, err := os.OpenFile(instanceLockPath(statePath), os.O_RDWR, 0)
+	if err != nil {
+		f, err = os.Open(instanceLockPath(statePath))
+		if err != nil {
+			return false, ""
+		}
+	}
+	defer f.Close()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		b, _ := io.ReadAll(f)
+		return true, strings.TrimSpace(string(b))
+	}
+	_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	return false, ""
+}
+
+func focusRunningUI(base string) bool {
+	base = strings.TrimSpace(base)
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/api/ui/focus", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var body struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body); err != nil {
+		return false
+	}
+	return body.OK
 }
 
 func sudoersRule() string {
@@ -300,10 +383,11 @@ func (darwinPlatform) AcquireUIInstance(statePath string, autoOpen bool) (platfo
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return noopInstanceGuard{}, false, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "ui.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(instanceLockPath(statePath), os.O_CREATE|os.O_RDWR, 0o666)
 	if err != nil {
 		return noopInstanceGuard{}, false, err
 	}
+	_ = f.Chmod(0o666)
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		b, _ := io.ReadAll(f)
 		_ = f.Close()
@@ -335,15 +419,9 @@ func (g *darwinInstanceGuard) Release() {
 }
 
 func activateExistingApp(url string) {
-	exe, err := os.Executable()
-	if err == nil {
-		if app := appBundlePath(exe); app != "" {
-			_ = exec.Command("open", "-a", app).Run()
-			return
-		}
-	}
-	if url != "" {
-		_ = exec.Command("open", url).Start()
+	// open -a starts a second copy. Ask the running window to come forward.
+	if focusRunningUI(url) || focusRunningUI("http://127.0.0.1:17640") {
+		return
 	}
 }
 
