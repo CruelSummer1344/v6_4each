@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -22,6 +24,42 @@ import (
 	"v6_4each/internal/vnic"
 	"v6_4each/internal/watcher"
 )
+
+const (
+	// The helper app is copied here, owned by root, and is the only command
+	// sudo may run without a password. A user-writable copy must not be listed.
+	privilegedAppRoot   = "/Library/PrivilegedHelperTools/v6_4Each.app"
+	privilegedHelperBin = privilegedAppRoot + "/Contents/MacOS/v6lan"
+	sudoersDropin       = "/etc/sudoers.d/v6_4each"
+	elevatePrompt       = "v6_4Each 只需授权一次，用来创建虚拟网卡。之后打开应用不再询问密码。"
+)
+
+const fallbackInfoPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>v6_4Each</string>
+	<key>CFBundleDisplayName</key>
+	<string>v6_4Each</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.v6each.v6lan</string>
+	<key>CFBundleExecutable</key>
+	<string>v6lan</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
+`
 
 type darwinPlatform struct{}
 
@@ -57,7 +95,28 @@ func (darwinPlatform) RelaunchElevated(args []string) error {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
-	kept := make([]string, 0, len(args)+1)
+	args = prepareElevatedArgs(args, defaultStatePath())
+	if privilegedHelperReady(exe) {
+		fmt.Fprintf(os.Stderr, "v6lan: opening with saved administrator permission\n")
+		return startPrivileged(privilegedHelperBin, args)
+	}
+	plist, cleanup, err := helperInfoPlist(exe)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	fmt.Fprintf(os.Stderr, "v6lan: asking once to save administrator permission\n")
+	if err := runAdmin(privilegedInstallScript(exe, plist)); err != nil {
+		return err
+	}
+	if !privilegedHelperReady(exe) {
+		return fmt.Errorf("administrator permission was not saved")
+	}
+	return startPrivileged(privilegedHelperBin, args)
+}
+
+func prepareElevatedArgs(args []string, statePath string) []string {
+	kept := make([]string, 0, len(args)+3)
 	for _, a := range normalizeUIArgs(args) {
 		if a == "-no-elevate" || strings.HasPrefix(a, "-psn_") {
 			continue
@@ -65,22 +124,122 @@ func (darwinPlatform) RelaunchElevated(args []string) error {
 		kept = append(kept, a)
 	}
 	kept = append(kept, "-no-elevate")
-
-	var shell string
-	if app := appBundlePath(exe); app != "" {
-		parts := []string{"open", "-n", shellQuote(app), "--args"}
-		for _, a := range kept {
-			parts = append(parts, shellQuote(a))
-		}
-		shell = strings.Join(parts, " ")
-	} else {
-		parts := []string{shellQuote(exe)}
-		for _, a := range kept {
-			parts = append(parts, shellQuote(a))
-		}
-		shell = strings.Join(parts, " ")
+	if statePath != "" && !hasStateArg(kept) {
+		kept = append(kept, "-state", statePath)
 	}
-	cmd := exec.Command("osascript", "-e", "do shell script "+appleQuote(shell)+" with administrator privileges")
+	return kept
+}
+
+func hasStateArg(args []string) bool {
+	for _, a := range args {
+		if a == "-state" || strings.HasPrefix(a, "-state=") {
+			return true
+		}
+	}
+	return false
+}
+
+func sudoersRule() string {
+	return "%admin ALL=(root) NOPASSWD: " + privilegedHelperBin + "\n"
+}
+
+func helperFileTrusted(uid uint32, mode os.FileMode, sameContent bool) bool {
+	return uid == 0 && mode.Perm()&0o022 == 0 && sameContent
+}
+
+func privilegedHelperReady(exe string) bool {
+	st, err := os.Stat(privilegedHelperBin)
+	if err != nil {
+		return false
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || !helperFileTrusted(sys.Uid, st.Mode(), filesMatch(exe, privilegedHelperBin)) {
+		return false
+	}
+	cmd := exec.Command("sudo", "-n", "-l", privilegedHelperBin)
+	cmd.Stdin = nil
+	return cmd.Run() == nil
+}
+
+func filesMatch(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ha, err := fileSHA256(a)
+	if err != nil {
+		return false
+	}
+	hb, err := fileSHA256(b)
+	if err != nil {
+		return false
+	}
+	return ha == hb
+}
+
+func fileSHA256(path string) ([sha256.Size]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	var sum [sha256.Size]byte
+	copy(sum[:], h.Sum(nil))
+	return sum, nil
+}
+
+func helperInfoPlist(exe string) (string, func(), error) {
+	if app := appBundlePath(exe); app != "" {
+		p := filepath.Join(app, "Contents", "Info.plist")
+		if _, err := os.Stat(p); err == nil {
+			return p, func() {}, nil
+		}
+	}
+	f, err := os.CreateTemp("", "v6lan-info-*.plist")
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := f.WriteString(fallbackInfoPlist); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return "", nil, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(f.Name())
+		return "", nil, err
+	}
+	name := f.Name()
+	return name, func() { _ = os.Remove(name) }, nil
+}
+
+func privilegedInstallScript(exe, plist string) string {
+	return strings.Join([]string{
+		"set -e",
+		"umask 022",
+		"dest=" + shellQuote(privilegedAppRoot),
+		"rm -rf \"$dest\"",
+		"mkdir -p \"$dest/Contents/MacOS\"",
+		"cp " + shellQuote(plist) + " \"$dest/Contents/Info.plist\"",
+		"cp " + shellQuote(exe) + " \"$dest/Contents/MacOS/v6lan\"",
+		"chown -R root:wheel \"$dest\"",
+		"chmod -R go-w \"$dest\"",
+		"chmod 755 \"$dest\" \"$dest/Contents\" \"$dest/Contents/MacOS\" \"$dest/Contents/MacOS/v6lan\"",
+		"xattr -cr \"$dest\" 2>/dev/null || true",
+		"rule=" + shellQuote(sudoersDropin),
+		"cat > \"$rule\" << 'EOF'",
+		strings.TrimRight(sudoersRule(), "\n"),
+		"EOF",
+		"chown root:wheel \"$rule\"",
+		"chmod 440 \"$rule\"",
+		"if ! visudo -cf \"$rule\"; then rm -f \"$rule\"; exit 1; fi",
+	}, "\n")
+}
+
+func runAdmin(script string) error {
+	cmd := exec.Command("osascript", "-e", "do shell script "+appleQuote(script)+" with prompt "+appleQuote(elevatePrompt)+" with administrator privileges")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
@@ -90,6 +249,28 @@ func (darwinPlatform) RelaunchElevated(args []string) error {
 		return fmt.Errorf("%w: %s", err, msg)
 	}
 	return nil
+}
+
+func startPrivileged(bin string, args []string) error {
+	cmd := exec.Command("sudo", append([]string{"-n", bin}, args...)...)
+	cmd.Stdin = nil
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("saved administrator permission failed: %w", err)
+		}
+		return fmt.Errorf("privileged helper exited immediately")
+	case <-time.After(500 * time.Millisecond):
+		return nil
+	}
 }
 
 func normalizeUIArgs(args []string) []string {

@@ -58,7 +58,7 @@ This tree is the macOS line. The virtual NIC is a kernel **utun**. Creating it n
 | | |
 |---|---|
 | OS | macOS 12 or newer |
-| Admin | **Required** to create utun (not for `-dry-run`). The `.app` asks for an administrator password and relaunches itself |
+| Admin | **Required once** to create utun (not for `-dry-run`). The first time the `.app` opens, macOS asks for an administrator password and remembers it. Later opens do not ask |
 | Network | Global unicast IPv6 on **both** ends (check with `v6lan probe`) |
 | Build | Go 1.26+, Git, and the Xcode command-line tools (the window links system WebKit) |
 
@@ -77,7 +77,7 @@ That writes `dist/v6_4Each.app` and a `./v6lan` binary. The window is system Web
 ### 2. Run it
 
 > [!IMPORTANT]
-> Creating the utun needs root. Opening `dist/v6_4Each.app` asks for an administrator password and relaunches the app. From a terminal, `sudo ./v6lan` does the same thing without a dialog.
+> Creating the utun needs root. The first time you open `dist/v6_4Each.app`, macOS asks for an administrator password and saves that permission for this app. Opening it again does not ask. `sudo ./v6lan` still works.
 
 ```bash
 open dist/v6_4Each.app
