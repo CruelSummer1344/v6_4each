@@ -37,6 +37,7 @@ flowchart LR
 
 - **Pure IPv6 peer-to-peer** — no signaling server, no relay VPS, no account. Peers are exchanged with a compact `v6e://` join code (zlib + base64url JSON of your public key, IPv6 address, port and virtual IP).
 - **SPI hole punching** — stepped fast punch (`150 ms → 450 ms → 5 s`) with a 120 s circuit breaker. Falls back to relaying through an open-inbound room member (`RouteRelayed`) when both ends are behind symmetric NAT, and transparently upgrades back to direct once the direct path comes up (make-before-break).
+- **Overlay transport** — auto, or forced UDP, or forced TCP (`-proto auto|udp|tcp`).
 - **Encrypted by default** — X25519 ECDH → directional AES-256-GCM, 64-packet sliding-window replay protection, and a 24-byte randomised header with no magic bytes so the tunnel does not advertise itself on the wire.
 - **Real virtual NIC** — a kernel utun with IPv4/UDP checksum rewrite, directed-broadcast handling, and Minecraft Java `224.0.2.60:4445` multicast discovery forwarding.
 - **Game-aware profiles** — declarative rules per title (discovery ports, MTU, broadcast direction, subnet mask), plus a generic mode that forwards all non-noise UDP broadcasts and lets you add custom ports.
